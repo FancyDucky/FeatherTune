@@ -39,6 +39,31 @@ stores your queue and taste profile in a local SQLite database.
 - Persistent interface scaling, multiple color themes, and scrolling long titles
 - No account, cloud sync, telemetry, or API key
 
+## Listen together
+
+FeatherTune can open a **room** (Settings → Listen together) and share a link
+like `https://fancyducky.github.io/FeatherTune/#room=…`. Anyone who opens it
+hears the same song at the same moment in their browser, with no install, and
+can search, add songs and edit the queue if the host allows it. If the Discord
+bot is in a call, its panel gets a "Listen in browser" button with the link.
+
+How it works:
+
+- The host's FeatherTune app is the one source of truth, exactly as it is for
+  the Discord bot. Guests receive its state and send requests back.
+- Guests connect straight to the host over WebRTC using
+  [Trystero](https://github.com/dmotz/trystero). Free public Nostr relays only
+  introduce the peers; the room ID doubles as the password that encrypts that
+  introduction. There is no FeatherTune server.
+- The web app plays songs through YouTube's official embedded player and keeps
+  within about a second of the host. Songs whose owners block embedding, and
+  the host's local files, can't play in the browser.
+- The web app lives in `web/` and is published to GitHub Pages by
+  `.github/workflows/pages.yml`. Run it locally with `npm run web`.
+
+Set `FEATHERTUNE_NO_DISCORD=1` to run a development copy without connecting the
+Discord bot, so it doesn't clash with an installed copy.
+
 ## Keyboard shortcuts
 
 | Keys | Action |

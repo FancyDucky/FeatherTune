@@ -144,6 +144,8 @@ pub struct Discord {
     /// Who last used a command or button, shown under the panel.
     last_action: StdMutex<Option<String>>,
     icons: StdMutex<Icons>,
+    /// The web app link for the panel's "Listen in browser" button.
+    room_url: StdMutex<Option<String>>,
 }
 
 impl Default for Discord {
@@ -159,6 +161,7 @@ impl Default for Discord {
             panel: tokio::sync::Mutex::default(),
             last_action: StdMutex::default(),
             icons: StdMutex::default(),
+            room_url: StdMutex::default(),
         }
     }
 }
@@ -849,10 +852,12 @@ struct PanelView {
     upcoming: Vec<Song>,
     shuffle: bool,
     footer: Option<String>,
+    room_url: Option<String>,
 }
 
 fn panel_view(discord: &Discord) -> PanelView {
     let footer = discord.last_action.lock().ok().and_then(|a| a.clone());
+    let room_url = discord.room_url.lock().ok().and_then(|url| url.clone());
     match discord.snapshot() {
         Some((snapshot, _)) => {
             // The song's own length; the page's is 0 until audio loads,
@@ -865,6 +870,7 @@ fn panel_view(discord: &Discord) -> PanelView {
                 upcoming: snapshot.upcoming,
                 shuffle: snapshot.shuffle,
                 footer,
+                room_url,
             }
         }
         None => PanelView {
@@ -874,6 +880,7 @@ fn panel_view(discord: &Discord) -> PanelView {
             upcoming: Vec::new(),
             shuffle: false,
             footer,
+            room_url,
         },
     }
 }
@@ -1011,10 +1018,22 @@ fn panel_buttons(view: &PanelView, icons: &Icons) -> Vec<CreateActionRow> {
             CreateSelectMenu::new("ft:jump", CreateSelectMenuKind::String { options })
                 .placeholder("Jump to a song in the queue"),
         ));
-        rows.push(CreateActionRow::Buttons(vec![CreateButton::new("ft:edit")
-            .emoji(icon(icons, "queue", '📝'))
-            .label("Edit queue")
-            .style(ButtonStyle::Secondary)]));
+    }
+    // Edit queue, plus a link into the web app when a room is open.
+    let mut extras = Vec::new();
+    if !view.upcoming.is_empty() {
+        extras.push(
+            CreateButton::new("ft:edit")
+                .emoji(icon(icons, "queue", '📝'))
+                .label("Edit queue")
+                .style(ButtonStyle::Secondary),
+        );
+    }
+    if let Some(url) = &view.room_url {
+        extras.push(CreateButton::new_link(url).emoji('🎧').label("Listen in browser"));
+    }
+    if !extras.is_empty() {
+        rows.push(CreateActionRow::Buttons(extras));
     }
     rows
 }
@@ -1969,6 +1988,19 @@ pub async fn discord_sync(app: AppHandle, snapshot: PlayerSnapshot) -> Result<()
     Ok(())
 }
 
+/// Shows (or hides) the panel's "Listen in browser" button for an open room.
+#[tauri::command]
+pub async fn discord_set_room(app: AppHandle, url: Option<String>) -> Result<(), String> {
+    const WEB_APP: &str = "https://fancyducky.github.io/FeatherTune/";
+    let url = url.filter(|url| url.starts_with(WEB_APP) && url.len() < 300);
+    let discord = app.state::<Discord>();
+    if let Ok(mut current) = discord.room_url.lock() {
+        *current = url;
+    }
+    tauri::async_runtime::spawn(async move { refresh_panel(&app).await });
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn discord_set_volume(app: AppHandle, volume: f32) -> Result<(), String> {
     let volume = if volume.is_finite() { volume.clamp(0.0, 1.0) } else { 0.5 };
@@ -1997,8 +2029,22 @@ pub fn discord_open_portal() -> Result<(), String> {
         .map_err(|error| format!("Could not open your browser: {error}"))
 }
 
+/// Opens a room link in the default browser. Only FeatherTune's web app.
+#[tauri::command]
+pub fn open_room_link(url: String) -> Result<(), String> {
+    if !url.starts_with("https://fancyducky.github.io/FeatherTune/") {
+        return Err("That isn't a FeatherTune room link.".into());
+    }
+    open::that_detached(url).map_err(|error| format!("Could not open your browser: {error}"))
+}
+
 /// Reconnects at launch when the bot was on last time.
 pub fn resume_on_launch(app: &AppHandle) {
+    // Lets a test copy run beside the installed app without two bots.
+    if std::env::var_os("FEATHERTUNE_NO_DISCORD").is_some() {
+        log::info!("Discord: not connecting, FEATHERTUNE_NO_DISCORD is set");
+        return;
+    }
     let enabled = crate::read_setting(app, "discord_enabled").as_deref() == Some("true");
     let token = crate::read_setting(app, "discord_token").unwrap_or_default();
     if enabled && !token.is_empty() {

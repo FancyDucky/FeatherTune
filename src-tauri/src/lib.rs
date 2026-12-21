@@ -808,6 +808,8 @@ pub fn run() {
             discord::discord_leave,
             discord::discord_sync,
             discord::discord_set_volume,
+            discord::discord_set_room,
+            discord::open_room_link,
             discord::discord_open_invite,
             discord::discord_open_portal,
         ])

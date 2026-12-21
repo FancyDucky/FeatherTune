@@ -2605,3 +2605,70 @@ input[type="range"] {
 .discord-chip:hover {
   background: color-mix(in srgb, var(--accent) 15%, transparent);
 }
+
+/* Listen together */
+.room-card {
+  margin-top: 14px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--inset);
+}
+
+.room-status {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.room-status > div {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.room-status small,
+.room-listeners {
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.room-link {
+  display: flex;
+  gap: 6px;
+  margin-top: 12px;
+}
+
+.room-link input {
+  min-width: 0;
+  flex: 1;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  color: var(--text);
+  background: var(--panel);
+  font-size: 10px;
+}
+
+.room-listeners {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.room-chip {
+  height: 32px;
+  flex: none;
+  padding: 0 11px;
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--border));
+  border-radius: 8px;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, var(--panel));
+  font-size: 10px;
+  font-weight: 600;
+}

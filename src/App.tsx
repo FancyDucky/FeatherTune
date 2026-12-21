@@ -15,6 +15,8 @@ import { useAudioPlayer } from './features/player/useAudioPlayer'
 import { SoundSettings } from './features/settings/SoundSettings'
 import { DiscordSettings } from './features/discord/DiscordSettings'
 import { useDiscord } from './features/discord/useDiscord'
+import { RoomSettings } from './features/room/RoomSettings'
+import { useRoomHost } from './features/room/useRoomHost'
 import {
   SETTINGS_SECTIONS,
   THEMES,
@@ -85,6 +87,7 @@ function App() {
   >({})
   const [notice, setNotice] = useState<string | null>(null)
   const discord = useDiscord(player, setNotice)
+  const room = useRoomHost(player, setNotice)
   // While the bot plays in a call, FeatherTune can keep this PC quiet.
   const speakersMuted = Boolean(discord.status?.voice) && discord.muteLocal
   const [playlists, setPlaylists] = useState<Playlist[]>([])
@@ -709,6 +712,18 @@ function App() {
             />
             <button type="submit">Search</button>
           </form>
+          {room.phase === 'live' && (
+            <button
+              className="room-chip"
+              onClick={() => {
+                setSettingsSection('rooms')
+                setTab('settings')
+              }}
+              title="Your listen-together room is open"
+            >
+              🎧 Room · {room.listeners.length}
+            </button>
+          )}
           <button
             className={`queue-toggle ${queueOpen ? 'active' : ''}`}
             onClick={() => setQueueOpen((value) => !value)}
@@ -866,6 +881,8 @@ function App() {
                 )}
 
                 {settingsSection === 'discord' && <DiscordSettings discord={discord} />}
+
+                {settingsSection === 'rooms' && <RoomSettings room={room} />}
 
                 {settingsSection === 'appearance' && (
                   <>

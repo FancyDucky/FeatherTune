@@ -107,6 +107,9 @@ export const api = {
   discordSetVolume: (volume: number) =>
     invoke<void>('discord_set_volume', { volume }),
   discordOpenInvite: () => invoke<void>('discord_open_invite'),
+  /** The room link for the Discord panel's "Listen in browser" button. */
+  discordSetRoom: (url: string | null) => invoke<void>('discord_set_room', { url }),
+  openRoomLink: (url: string) => invoke<void>('open_room_link', { url }),
   discordOpenPortal: () => invoke<void>('discord_open_portal'),
 }
 

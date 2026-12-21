@@ -18,6 +18,7 @@ export const SETTINGS_SECTIONS = [
   { id: 'sound', label: 'Sound' },
   { id: 'appearance', label: 'Appearance' },
   { id: 'discord', label: 'Discord' },
+  { id: 'rooms', label: 'Listen together' },
   { id: 'youtube', label: 'YouTube & downloads' },
   { id: 'shortcuts', label: 'Shortcuts' },
   { id: 'about', label: 'About' },

@@ -6,6 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
+    "web": "vite --config vite.web.config.ts",
+    "build:web": "tsc -b && vite build --config vite.web.config.ts",
     "lint": "oxlint",
     "preview": "vite preview",
     "tauri": "tauri",
@@ -19,7 +21,8 @@
     "@tauri-apps/plugin-opener": "^2.5.4",
     "@tauri-apps/plugin-shell": "^2.3.5",
     "react": "^19.2.8",
-    "react-dom": "^19.2.8"
+    "react-dom": "^19.2.8",
+    "trystero": "^0.27.0"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.11.4",

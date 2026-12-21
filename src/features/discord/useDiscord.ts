@@ -3,6 +3,7 @@ import { listen } from '@tauri-apps/api/event'
 import { api, errorMessage } from '../../api'
 import type { DiscordRequest, DiscordSnapshot, DiscordStatus } from '../../types'
 import type { useAudioPlayer } from '../player/useAudioPlayer'
+import { applyRemoteRequest } from '../remote/applyRequest'
 
 type Player = ReturnType<typeof useAudioPlayer>
 
@@ -57,81 +58,7 @@ export function useDiscord(player: Player, onNotice: (message: string) => void) 
       noticeRef.current(event.payload)
     })
     const requestEvent = listen<DiscordRequest>('discord-request', (event) => {
-      const current = playerRef.current
-      const { action, songs, requestedBy, position } = event.payload
-      // Where a requested song sits in the queue, looking only after the
-      // current song, as Discord only sees what's up next.
-      const queued = () =>
-        current.queue.findIndex(
-          (song, at) => at > current.currentIndex && song.id === songs[0]?.id,
-        )
-      const first = current.currentIndex + 1
-      switch (action) {
-        case 'playNext':
-          if (songs[0]) current.playNext(songs[0])
-          break
-        case 'moveUp': {
-          const index = queued()
-          if (index > first) current.moveInQueue(index, index - 1)
-          break
-        }
-        case 'moveDown': {
-          const index = queued()
-          if (index >= 0 && index < current.queue.length - 1)
-            current.moveInQueue(index, index + 1)
-          break
-        }
-        case 'move': {
-          const index = queued()
-          const to = Math.min(current.queue.length - 1, first + (position ?? 0))
-          if (index >= 0) current.moveInQueue(index, to)
-          break
-        }
-        case 'remove': {
-          const index = queued()
-          if (index >= 0) current.removeFromQueue(index)
-          break
-        }
-        case 'clear':
-          current.clearUpcoming()
-          break
-        case 'shuffleOn':
-        case 'shuffleOff':
-          if (current.shuffle !== (action === 'shuffleOn')) current.toggleShuffle()
-          break
-        case 'play':
-          current.requestSongs(songs)
-          noticeRef.current(
-            songs.length === 1
-              ? `${requestedBy} added "${songs[0].title}" from Discord.`
-              : `${requestedBy} added ${songs.length} songs from Discord.`,
-          )
-          break
-        case 'jump': {
-          // Play a song that's already queued, without moving it.
-          const index = current.queue.findIndex(
-            (song, at) => at > current.currentIndex && song.id === songs[0]?.id,
-          )
-          if (index >= 0) current.playQueueIndex(index)
-          else current.requestSongs(songs)
-          break
-        }
-        case 'skip':
-          current.next()
-          break
-        case 'previous':
-          current.previous()
-          break
-        case 'pause':
-          if (current.status === 'playing') current.toggle()
-          break
-        case 'resume':
-          if (current.status !== 'playing' && current.status !== 'loading') current.toggle()
-          break
-        case 'stop':
-          current.stop()
-          break
-      }
+      applyRemoteRequest(playerRef.current, event.payload, noticeRef.current)
     })
     return () => {
       if (timer !== null) window.clearTimeout(timer)
