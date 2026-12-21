@@ -154,6 +154,8 @@ export function useAudioPlayer() {
   // Autoplay: the song it last fetched for, songs it ever added, and the
   // request still running (so the end of the queue can wait for it).
   const radioFor = useRef<string | null>(null)
+  /** Following someone else's room: their queue decides what comes next. */
+  const following = useRef(false)
   const radioSeen = useRef(new Set<string>())
   const radioPending = useRef<Promise<number> | null>(null)
   const moveToRef = useRef<(index: number, countSkip: boolean) => void>(() => undefined)
@@ -784,7 +786,8 @@ export function useAudioPlayer() {
   }, [applyVolume, engine])
 
   useEffect(() => {
-    if (!hydrated.current) return
+    // A room's queue isn't yours: keep your own saved while listening.
+    if (!hydrated.current || following.current) return
     void api.saveQueue({ items: queue, currentIndex }).catch((caught) =>
       setError(errorMessage(caught)),
     )
@@ -800,7 +803,7 @@ export function useAudioPlayer() {
   // Autoplay: once the last song in the queue is playing, add similar songs
   // so the music keeps going.
   useEffect(() => {
-    if (!autoplay || repeatMode !== 'off' || status !== 'playing') return
+    if (!autoplay || following.current || repeatMode !== 'off' || status !== 'playing') return
     const song = queue[currentIndex]
     if (!song || currentIndex < queue.length - 1 || radioFor.current === song.id) return
     radioFor.current = song.id
@@ -1159,6 +1162,34 @@ export function useAudioPlayer() {
     replaceQueue(items.slice(0, index + 1), index)
   }, [replaceQueue])
 
+  /** Replaces what comes after the current song, without interrupting it. */
+  const setUpcoming = useCallback(
+    (songs: Song[]) => {
+      const active = queueRef.current[indexRef.current]
+      if (!active) return
+      const upcoming = songs.filter((song) => song.id !== active.id)
+      const now = queueRef.current.slice(indexRef.current + 1)
+      if (now.map((song) => song.id).join() === upcoming.map((song) => song.id).join()) return
+      unshuffledOrder.current = null
+      replaceQueue([active, ...upcoming], 0)
+    },
+    [replaceQueue],
+  )
+
+  const setFollowing = useCallback((value: boolean) => {
+    following.current = value
+  }, [])
+
+  /** Puts back a queue saved earlier, without starting it. */
+  const restoreQueue = useCallback(
+    (items: Song[], index: number) => {
+      unshuffledOrder.current = null
+      radioFor.current = null
+      replaceQueue(items, items.length ? Math.min(Math.max(0, index), items.length - 1) : 0)
+    },
+    [replaceQueue],
+  )
+
   const clearQueue = useCallback(() => {
     stop()
     unshuffledOrder.current = null
@@ -1280,5 +1311,8 @@ export function useAudioPlayer() {
     updateSong,
     setOutputMuted,
     requestSongs,
+    setUpcoming,
+    setFollowing,
+    restoreQueue,
   }
 }

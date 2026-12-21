@@ -183,13 +183,30 @@ export async function lookUpYouTube(id: string): Promise<RoomSong> {
   }
 }
 
-/** A new room ID: 128 random bits, URL-safe. */
-export function newRoomId() {
-  const bytes = crypto.getRandomValues(new Uint8Array(16))
-  return btoa(String.fromCharCode(...bytes))
-    .replace(/\+/g, '-')
-    .replace(/\//g, '_')
-    .replace(/=+$/, '')
+/**
+ * A new room ID: 128 random bits, URL-safe. The rare few that wouldn't look
+ * like a code when pasted on their own are skipped.
+ */
+export function newRoomId(): string {
+  for (;;) {
+    const bytes = crypto.getRandomValues(new Uint8Array(16))
+    const id = btoa(String.fromCharCode(...bytes))
+      .replace(/\+/g, '-')
+      .replace(/\//g, '_')
+      .replace(/=+$/, '')
+    if (looksLikeRoomCode(id)) return id
+  }
+}
+
+/** Random codes mix cases and nearly always have a digit or symbol too. */
+function looksLikeRoomCode(value: string) {
+  const uppercase = value.replace(/[^A-Z]/g, '').length
+  return (
+    /^[A-Za-z0-9_-]{22}$/.test(value) &&
+    /[a-z]/.test(value) &&
+    uppercase >= 1 &&
+    (/[0-9_-]/.test(value) || uppercase >= 4)
+  )
 }
 
 export function roomLink(id: string) {
@@ -200,6 +217,17 @@ export function roomLink(id: string) {
 export function roomIdFromHash(hash: string) {
   const match = /(?:^#|&)room=([A-Za-z0-9_-]{16,64})/.exec(hash)
   return match ? match[1] : null
+}
+
+/**
+ * The room in something pasted: a room link, or just its code. Codes are the
+ * 22 characters newRoomId makes; plain words never look like one.
+ */
+export function roomIdFromText(text: string) {
+  const value = text.trim()
+  const hash = value.indexOf('#')
+  if (hash >= 0 && /room=/.test(value)) return roomIdFromHash(value.slice(hash))
+  return looksLikeRoomCode(value) ? value : null
 }
 
 /** Where the song is now, given a state and the offset to the host's clock. */

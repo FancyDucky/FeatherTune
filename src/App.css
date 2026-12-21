@@ -325,6 +325,154 @@ main {
   background: var(--accent-strong);
 }
 
+/* Search turns into Join when a room link or code is pasted. */
+.topbar form {
+  transition:
+    border-color 0.35s ease,
+    box-shadow 0.35s ease;
+}
+
+.topbar form.room-detected {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.topbar form .search-button {
+  position: relative;
+  width: 62px;
+  flex: none;
+  overflow: hidden;
+  padding: 0;
+  isolation: isolate;
+  transition:
+    width 0.45s cubic-bezier(0.34, 1.56, 0.64, 1),
+    background 0.35s ease,
+    box-shadow 0.35s ease;
+}
+
+.search-button .search-label,
+.search-button .join-label {
+  display: flex;
+  position: absolute;
+  inset: 0;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  transition:
+    transform 0.38s cubic-bezier(0.34, 1.56, 0.64, 1),
+    opacity 0.25s ease,
+    filter 0.3s ease;
+}
+
+.search-button .join-label {
+  opacity: 0;
+  filter: blur(4px);
+  transform: translateY(110%) scale(0.8);
+}
+
+.topbar form .search-button.join {
+  width: 76px;
+  background: linear-gradient(
+    120deg,
+    var(--accent-strong),
+    var(--accent) 45%,
+    color-mix(in srgb, var(--accent) 55%, white)
+  );
+  box-shadow: 0 0 14px color-mix(in srgb, var(--accent) 45%, transparent);
+  animation: join-glow 2.4s ease-in-out 0.5s infinite;
+}
+
+.search-button.join .search-label {
+  opacity: 0;
+  filter: blur(4px);
+  transform: translateY(-110%) scale(0.8);
+}
+
+.search-button.join .join-label {
+  opacity: 1;
+  filter: none;
+  transform: none;
+  transition-delay: 0.07s;
+}
+
+.search-button.join .join-label svg {
+  animation: join-wiggle 0.6s ease 0.15s;
+}
+
+/* A shine that sweeps across once as the button changes. */
+.search-button::after {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  background: linear-gradient(
+    100deg,
+    transparent 30%,
+    rgba(255, 255, 255, 0.55) 50%,
+    transparent 70%
+  );
+  content: '';
+  opacity: 0;
+  transform: translateX(-120%);
+}
+
+.search-button.join::after {
+  animation: join-shine 0.8s ease 0.12s;
+}
+
+@keyframes join-shine {
+  0% {
+    opacity: 1;
+    transform: translateX(-120%);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(120%);
+  }
+}
+
+@keyframes join-wiggle {
+  0%,
+  100% {
+    transform: rotate(0);
+  }
+  25% {
+    transform: rotate(-14deg) scale(1.15);
+  }
+  60% {
+    transform: rotate(10deg);
+  }
+}
+
+@keyframes join-glow {
+  0%,
+  100% {
+    box-shadow: 0 0 10px color-mix(in srgb, var(--accent) 35%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 20px color-mix(in srgb, var(--accent) 65%, transparent);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .topbar form .search-button,
+  .search-button .search-label,
+  .search-button .join-label {
+    transition-duration: 0.01s;
+  }
+
+  .search-button .join-label,
+  .search-button.join .search-label {
+    filter: none;
+    transform: none;
+  }
+
+  .topbar form .search-button.join,
+  .search-button.join::after,
+  .search-button.join .join-label svg {
+    animation: none;
+  }
+}
+
 .error-banner {
   display: flex;
   position: absolute;
@@ -2659,6 +2807,90 @@ input[type="range"] {
   margin: 10px 0 0;
   padding: 0;
   list-style: none;
+}
+
+/* Listening to someone else's room. */
+.listening-chip {
+  display: flex;
+  height: 32px;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  padding: 0 4px 0 11px;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--accent) 12%, var(--panel));
+  font-size: 10px;
+  font-weight: 600;
+  animation: listening-in 0.45s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.listening-text {
+  max-width: 190px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.listening-dot {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 60%, transparent);
+  animation: listening-pulse 1.6s ease-out infinite;
+}
+
+.listening-chip.connecting .listening-dot {
+  background: var(--muted);
+  animation-duration: 0.8s;
+}
+
+.listening-chip.host-missing {
+  border-color: rgba(255, 127, 134, 0.45);
+}
+
+.listening-chip.host-missing .listening-dot {
+  background: #ff7f86;
+  animation: none;
+}
+
+.listening-chip button {
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel);
+  font-size: 10px;
+}
+
+.listening-chip button:hover {
+  border-color: #ff7f86;
+  color: #ff7f86;
+}
+
+@keyframes listening-in {
+  from {
+    opacity: 0;
+    transform: translateX(14px) scale(0.92);
+  }
+}
+
+@keyframes listening-pulse {
+  70% {
+    box-shadow: 0 0 0 7px transparent;
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .listening-chip,
+  .listening-dot {
+    animation: none;
+  }
 }
 
 .room-chip {

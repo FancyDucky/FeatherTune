@@ -4,6 +4,8 @@ import { defineConfig } from 'vite'
 // browsers). Load dist-extension with "Load unpacked", or zip it.
 export default defineConfig({
   root: 'extension',
+  // Its own cache, so it can run beside the app's dev server.
+  cacheDir: '../node_modules/.vite-extension',
   base: './',
   build: {
     outDir: '../dist-extension',

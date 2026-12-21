@@ -60,6 +60,11 @@ Rooms can be hosted three ways, and guests always just open the link:
   `chrome://extensions`, turn on Developer mode and choose Load unpacked. Build
   it yourself with `npm run build:extension` (output in `dist-extension`).
 
+To **listen** to someone else's room in the FeatherTune app, paste its link or
+code into the search box: Search turns into Join. FeatherTune then plays the
+room in sync (so does the Discord bot), its buttons and queue ask the host
+instead of changing your own queue, and Leave puts your queue back.
+
 How it works:
 
 - The host is the one source of truth, as the app is for the Discord bot.

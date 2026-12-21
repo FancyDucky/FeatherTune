@@ -5,6 +5,7 @@ import {
   newRoomId,
   positionNow,
   roomIdFromHash,
+  roomIdFromText,
   roomLink,
   toRoomSong,
   type RoomState,
@@ -36,6 +37,24 @@ describe('room protocol', () => {
     expect(roomIdFromHash(new URL(roomLink(id)).hash)).toBe(id)
     expect(roomIdFromHash('#room=short')).toBeNull()
     expect(roomIdFromHash('')).toBeNull()
+  })
+
+  it('spots pasted room links and codes', () => {
+    const id = newRoomId()
+    expect(roomIdFromText(` ${roomLink(id)} `)).toBe(id)
+    expect(roomIdFromText(id)).toBe(id)
+    expect(roomIdFromText('Ku0DMt8cgNPWq12uBPYnPg')).toBe('Ku0DMt8cgNPWq12uBPYnPg')
+    // Searches stay searches.
+    expect(roomIdFromText('daft punk around the world')).toBeNull()
+    expect(roomIdFromText('supercalifragilisticex')).toBeNull()
+    expect(roomIdFromText('SupercalifragilisticEx')).toBeNull()
+    expect(roomIdFromText('lofi2024chillbeatsmixx')).toBeNull()
+    // Every code newRoomId makes is recognised.
+    for (let i = 0; i < 2000; i++) {
+      const code = newRoomId()
+      expect(roomIdFromText(code)).toBe(code)
+    }
+    expect(roomIdFromText('https://www.youtube.com/watch?v=dQw4w9WgXcQ')).toBeNull()
   })
 
   it('shares only what guests need', () => {

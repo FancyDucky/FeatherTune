@@ -17,6 +17,8 @@ import { DiscordSettings } from './features/discord/DiscordSettings'
 import { useDiscord } from './features/discord/useDiscord'
 import { RoomSettings } from './features/room/RoomSettings'
 import { useRoomHost } from './features/room/useRoomHost'
+import { useRoomListener } from './features/room/useRoomListener'
+import { roomIdFromText } from './room/protocol'
 import {
   SETTINGS_SECTIONS,
   THEMES,
@@ -61,7 +63,7 @@ const GENRES = [
 ]
 
 function App() {
-  const player = useAudioPlayer()
+  const audio = useAudioPlayer()
   const [tab, setTab] = useState<Tab>('home')
   const [artistName, setArtistName] = useState('')
   const [returnTab, setReturnTab] = useState<Tab>('home')
@@ -86,8 +88,21 @@ function App() {
     Record<string, DownloadProgress & { title: string }>
   >({})
   const [notice, setNotice] = useState<string | null>(null)
+  // Listening to someone else's room: FeatherTune's controls ask its host.
+  const listener = useRoomListener(audio, setNotice)
+  const listenerControls = listener.active ? listener.controls : null
+  const player = useMemo(
+    () => (listenerControls ? { ...audio, ...listenerControls } : audio),
+    [audio, listenerControls],
+  )
   const discord = useDiscord(player, setNotice)
   const room = useRoomHost(player, setNotice)
+  // Opening your own room ends listening to someone else's.
+  const leaveListening = listener.leave
+  const listening = listener.active
+  useEffect(() => {
+    if (room.phase !== 'off' && listening) void leaveListening(true)
+  }, [leaveListening, listening, room.phase])
   // While the bot plays in a call, FeatherTune can keep this PC quiet.
   const speakersMuted = Boolean(discord.status?.voice) && discord.muteLocal
   const [playlists, setPlaylists] = useState<Playlist[]>([])
@@ -598,9 +613,27 @@ function App() {
 
   const queueReorder = useDragReorder(player.queue.length, player.moveInQueue)
 
+  // A pasted room link or code turns Search into Join.
+  const pastedRoom = roomIdFromText(query)
+
+  async function joinRoom(id: string) {
+    if (room.phase === 'live' && room.roomId === id) {
+      setNotice("That's your own room. Share its link with others to listen together.")
+      return
+    }
+    // FeatherTune can host a room or listen to one, not both.
+    if (room.phase !== 'off') await room.stop()
+    await listener.join(id)
+    setQuery('')
+  }
+
   async function submitSearch(event: FormEvent) {
     event.preventDefault()
     if (!query.trim()) return
+    if (pastedRoom) {
+      await joinRoom(pastedRoom)
+      return
+    }
     setTab('search')
     await loadSearch(query, true)
   }
@@ -701,17 +734,51 @@ function App() {
 
       <main>
         <header className="topbar">
-          <form onSubmit={submitSearch}>
+          <form onSubmit={submitSearch} className={pastedRoom ? 'room-detected' : undefined}>
             <span aria-hidden="true">⌕</span>
             <input
               ref={searchInput}
               value={query}
               onChange={(event) => setQuery(event.target.value)}
-              placeholder="Search songs, artists, or paste a YouTube link  (Ctrl+F)"
-              aria-label="Search YouTube"
+              placeholder="Search songs, artists, or paste a YouTube or room link  (Ctrl+F)"
+              aria-label="Search YouTube, or paste a room link to join"
             />
-            <button type="submit">Search</button>
+            <button
+              type="submit"
+              className={`search-button ${pastedRoom ? 'join' : ''}`}
+              aria-label={pastedRoom ? 'Join room' : 'Search'}
+            >
+              <span className="search-label" aria-hidden="true">
+                Search
+              </span>
+              <span className="join-label" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true">
+                  <path
+                    d="M4 15v-3a8 8 0 0 1 16 0v3M4 15a2 2 0 0 1 2-2h1v7H6a2 2 0 0 1-2-2zm16 0a2 2 0 0 0-2-2h-1v7h1a2 2 0 0 0 2-2z"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+                Join
+              </span>
+            </button>
           </form>
+          {listener.active && (
+            <div className={`listening-chip ${listener.phase}`} role="status">
+              <span className="listening-dot" aria-hidden="true" />
+              <span className="listening-text">
+                {listener.phase === 'connected'
+                  ? `Listening to ${listener.hostName ?? 'a room'}`
+                  : listener.phase === 'connecting'
+                    ? 'Joining room…'
+                    : 'Host offline'}
+              </span>
+              <button onClick={() => void listener.leave()}>Leave</button>
+            </div>
+          )}
           {room.phase === 'live' && (
             <button
               className="room-chip"
