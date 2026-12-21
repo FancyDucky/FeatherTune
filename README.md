@@ -63,7 +63,9 @@ Rooms can be hosted three ways, and guests always just open the link:
 To **listen** to someone else's room in the FeatherTune app, paste its link or
 code into the search box: Search turns into Join. FeatherTune then plays the
 room in sync (so does the Discord bot), its buttons and queue ask the host
-instead of changing your own queue, and Leave puts your queue back.
+instead of changing your own queue, and Leave puts your queue back. In
+Discord, `join <room link or code>` does the same and `leave room` goes back,
+so the bot can play a room hosted in a browser or the extension.
 
 How it works:
 

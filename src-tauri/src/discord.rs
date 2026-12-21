@@ -1290,6 +1290,27 @@ pub enum Command {
     Move(usize, usize),
     Clear,
     Shuffle,
+    /// Listen to a listen-together room (None: what followed wasn't a room).
+    JoinRoom(Option<String>),
+    LeaveRoom,
+}
+
+/// The room in a pasted room link, or a bare room code, as the app reads them
+/// (see `roomIdFromText` in src/room/protocol.ts).
+pub fn room_id_from_text(text: &str) -> Option<String> {
+    let text = text.trim().trim_matches(|c: char| matches!(c, '<' | '>'));
+    let allowed = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    if let Some(at) = text.find("room=") {
+        let id: String = text[at + 5..].chars().take_while(|c| allowed(*c)).collect();
+        return (16..=64).contains(&id.len()).then_some(id);
+    }
+    let uppercase = text.chars().filter(char::is_ascii_uppercase).count();
+    let looks_like_code = text.len() == 22
+        && text.chars().all(allowed)
+        && text.chars().any(|c| c.is_ascii_lowercase())
+        && uppercase >= 1
+        && (text.chars().any(|c| c.is_ascii_digit() || c == '_' || c == '-') || uppercase >= 4);
+    looks_like_code.then(|| text.to_string())
 }
 
 fn youtube_link(text: &str) -> Option<String> {
@@ -1311,6 +1332,10 @@ fn mentions_play(text: &str) -> bool {
 /// commands must be the whole message, optionally starting with `!`.
 pub fn parse_command(content: &str) -> Option<Command> {
     let text = content.trim();
+    let bare = text.trim_start_matches('!').trim();
+    if let Some(rest) = bare.get(..5).filter(|verb| verb.eq_ignore_ascii_case("join ")).map(|_| &bare[5..]) {
+        return Some(Command::JoinRoom(room_id_from_text(rest)));
+    }
     if let Some(link) = youtube_link(text) {
         return mentions_play(text).then_some(Command::PlayLink(link));
     }
@@ -1340,6 +1365,7 @@ pub fn parse_command(content: &str) -> Option<Command> {
         "stop" => Command::Stop,
         "np" | "now playing" | "nowplaying" | "song" => Command::NowPlaying,
         "queue" | "q" | "up next" => Command::Queue,
+        "leave room" | "leaveroom" | "leave the room" => Command::LeaveRoom,
         "leave" | "disconnect" | "dc" => Command::Leave,
         "clear" | "clear queue" => Command::Clear,
         "shuffle" => Command::Shuffle,
@@ -1393,6 +1419,8 @@ const HELP: &str = "**FeatherTune bot**\n\
 • `skip` · `back` · `pause` · `resume` · `stop`\n\
 • `np` — show the now-playing panel with buttons · `queue` — what's next\n\
 • `remove 3` · `move 5 1` · `clear` · `shuffle` — edit Up next\n\
+• `join <room link or code>` — play a listen-together room here, in sync with \
+everyone in the browser · `leave room` — back to FeatherTune's own music\n\
 • `leave` — disconnect from voice";
 
 #[derive(Clone, Serialize)]
@@ -1403,6 +1431,15 @@ struct DiscordRequest {
     requested_by: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     position: Option<usize>,
+}
+
+/// Asks FeatherTune to listen to a room, or to stop.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RoomCommand {
+    action: &'static str,
+    room_id: Option<String>,
+    requested_by: String,
 }
 
 struct Handler {
@@ -1887,6 +1924,30 @@ impl EventHandler for Handler {
                 }
                 self.react(&ctx, &msg, '✅').await;
             }
+            Command::JoinRoom(None) => {
+                self.say(&ctx, msg.channel_id, "That doesn't look like a room. Paste the whole room link (fancyducky.github.io/FeatherTune/#room=…) or just its code, like `join Ku0DMt8cgNPWq12uBPYnPg`.").await;
+            }
+            Command::JoinRoom(Some(room)) => {
+                if let Err(message) = self.ensure_voice(&ctx, guild, msg.author.id).await {
+                    self.say(&ctx, msg.channel_id, message).await;
+                    return;
+                }
+                if let Ok(mut last) = discord.last_action.lock() {
+                    *last = Some(format!("{} joined a room", shorten(&by, 40)));
+                }
+                let _ = self.app.emit(
+                    "discord-room",
+                    RoomCommand { action: "join", room_id: Some(room), requested_by: by.clone() },
+                );
+                self.say(&ctx, msg.channel_id, "🎧 Joining the room. I'll play whatever it plays, in sync with everyone listening in the browser. `leave room` to go back.").await;
+            }
+            Command::LeaveRoom => {
+                let _ = self.app.emit(
+                    "discord-room",
+                    RoomCommand { action: "leave", room_id: None, requested_by: by.clone() },
+                );
+                self.react(&ctx, &msg, '👋').await;
+            }
             Command::Clear => {
                 self.request("clear", Vec::new(), &by);
                 self.react(&ctx, &msg, '🗑').await;
@@ -2161,6 +2222,18 @@ mod tests {
         assert_eq!(parse_command("move 5 to 1"), Some(Command::Move(5, 1)));
         assert_eq!(parse_command("remove 0"), None);
         assert_eq!(parse_command("clear"), Some(Command::Clear));
+        assert_eq!(
+            parse_command("join https://fancyducky.github.io/FeatherTune/#room=Ku0DMt8cgNPWq12uBPYnPg"),
+            Some(Command::JoinRoom(Some("Ku0DMt8cgNPWq12uBPYnPg".into())))
+        );
+        assert_eq!(
+            parse_command("!Join Ku0DMt8cgNPWq12uBPYnPg"),
+            Some(Command::JoinRoom(Some("Ku0DMt8cgNPWq12uBPYnPg".into())))
+        );
+        assert_eq!(parse_command("join my channel please"), Some(Command::JoinRoom(None)));
+        assert_eq!(parse_command("join"), None);
+        assert_eq!(parse_command("leave room"), Some(Command::LeaveRoom));
+        assert_eq!(parse_command("leave"), Some(Command::Leave));
         assert_eq!(parse_command("shuffle"), Some(Command::Shuffle));
         // Song names with numbers still search.
         assert_eq!(

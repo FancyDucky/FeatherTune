@@ -50,6 +50,7 @@ export function useRoomListener(audio: Player, onNotice: (message: string) => vo
   /** Leaves the room; keepDiscordLink when your own room takes over the panel. */
   const leave = useCallback(async (keepDiscordLink = false) => {
     const current = joined.current
+    if (!current) return
     joined.current = null
     setRoomId(null)
     setState(null)

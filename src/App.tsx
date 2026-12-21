@@ -627,6 +627,24 @@ function App() {
     setQuery('')
   }
 
+  // The Discord bot's `join <room>` and `leave room`.
+  const roomCommands = useRef({ join: joinRoom, leave: listener.leave })
+  roomCommands.current = { join: joinRoom, leave: listener.leave }
+  useEffect(() => {
+    const stop = listen<{ action: 'join' | 'leave'; roomId: string | null; requestedBy: string }>(
+      'discord-room',
+      ({ payload }) => {
+        if (payload.action === 'join' && payload.roomId) {
+          setNotice(`${payload.requestedBy} asked FeatherTune to join a room from Discord.`)
+          void roomCommands.current.join(payload.roomId)
+        } else if (payload.action === 'leave') {
+          void roomCommands.current.leave()
+        }
+      },
+    )
+    return () => void stop.then((unlisten) => unlisten())
+  }, [])
+
   async function submitSearch(event: FormEvent) {
     event.preventDefault()
     if (!query.trim()) return
