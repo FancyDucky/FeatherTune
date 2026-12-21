@@ -15,7 +15,7 @@ import { useAudioPlayer } from './features/player/useAudioPlayer'
 import { SoundSettings } from './features/settings/SoundSettings'
 import { DiscordSettings } from './features/discord/DiscordSettings'
 import { useDiscord } from './features/discord/useDiscord'
-import { RoomSettings } from './features/room/RoomSettings'
+import { ListenTogether } from './features/room/ListenTogether'
 import { useRoomHost } from './features/room/useRoomHost'
 import { useRoomListener } from './features/room/useRoomListener'
 import { roomIdFromText } from './room/protocol'
@@ -47,6 +47,7 @@ type Tab =
   | 'history'
   | 'downloaded'
   | 'playlists'
+  | 'together'
   | 'settings'
 
 const GENRES = [
@@ -689,6 +690,7 @@ function App() {
     history: 'Listening history',
     downloaded: 'Downloaded songs',
     playlists: 'Playlists',
+    together: 'Listen together',
     settings: 'Settings',
   }[tab]
 
@@ -701,6 +703,7 @@ function App() {
     history: 'Finished and skipped songs will appear here.',
     downloaded: 'MP3 downloads will appear here for offline playback.',
     playlists: 'Create or import a playlist, then add songs with any ＋ button.',
+    together: '',
     settings: '',
   }[tab]
 
@@ -730,6 +733,7 @@ function App() {
               ['history', '↺', 'History'],
               ['downloaded', '⇩', 'Downloads'],
               ['playlists', '☷', 'Playlists'],
+              ['together', '♫', 'Listen together'],
               ['settings', '⚙', 'Settings'],
             ] as const
           ).map(([value, icon, label]) => (
@@ -800,10 +804,7 @@ function App() {
           {room.phase === 'live' && (
             <button
               className="room-chip"
-              onClick={() => {
-                setSettingsSection('rooms')
-                setTab('settings')
-              }}
+              onClick={() => setTab('together')}
               title="Your listen-together room is open"
             >
               🎧 Room · {room.listeners.length}
@@ -931,6 +932,10 @@ function App() {
                 onBack={() => setTab(returnTab)}
                 onError={setPageError}
               />
+            ) : tab === 'together' ? (
+              <section className="settings-card together-page">
+                <ListenTogether room={room} listener={listener} onJoin={joinRoom} />
+              </section>
             ) : tab === 'settings' ? (
               <section className="settings-card">
                 <nav
@@ -966,8 +971,6 @@ function App() {
                 )}
 
                 {settingsSection === 'discord' && <DiscordSettings discord={discord} />}
-
-                {settingsSection === 'rooms' && <RoomSettings room={room} />}
 
                 {settingsSection === 'appearance' && (
                   <>

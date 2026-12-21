@@ -2809,6 +2809,48 @@ input[type="range"] {
   list-style: none;
 }
 
+.room-card h3 {
+  margin: 0 0 10px;
+  font-size: 12px;
+}
+
+.room-card .room-link:first-of-type {
+  margin-top: 0;
+}
+
+.room-hint {
+  display: block;
+  margin-top: 8px;
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.room-code {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.room-code code {
+  flex: 1;
+  padding: 6px 9px;
+  border: 1px dashed color-mix(in srgb, var(--accent) 40%, var(--border));
+  border-radius: 7px;
+  color: var(--text);
+  background: var(--panel);
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  user-select: all;
+}
+
+.together-page .room-card + .room-card {
+  margin-top: 12px;
+}
+
 /* Listening to someone else's room. */
 .listening-chip {
   display: flex;

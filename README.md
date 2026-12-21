@@ -41,7 +41,7 @@ stores your queue and taste profile in a local SQLite database.
 
 ## Listen together
 
-FeatherTune can open a **room** (Settings → Listen together) and share a link
+FeatherTune can open a **room** (the **Listen together** tab) and share a link
 like `https://fancyducky.github.io/FeatherTune/#room=…`. Anyone who opens it
 hears the same song at the same moment in their browser, with no install, and
 can search, add songs and edit the queue if the host allows it. If the Discord
@@ -49,7 +49,7 @@ bot is in a call, its panel gets a "Listen in browser" button with the link.
 
 Rooms can be hosted three ways, and guests always just open the link:
 
-- **The FeatherTune app** (Settings → Listen together): full search, your
+- **The FeatherTune app** (the Listen together tab): full search, your
   downloads, and the Discord bot in the same room.
 - **The web app** ("Host in this browser"): paste YouTube links to build a
   queue. Keep the tab open; everyone follows its player.
