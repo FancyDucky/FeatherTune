@@ -47,10 +47,25 @@ hears the same song at the same moment in their browser, with no install, and
 can search, add songs and edit the queue if the host allows it. If the Discord
 bot is in a call, its panel gets a "Listen in browser" button with the link.
 
+Rooms can be hosted three ways, and guests always just open the link:
+
+- **The FeatherTune app** (Settings → Listen together): full search, your
+  downloads, and the Discord bot in the same room.
+- **The web app** ("Host in this browser"): paste YouTube links to build a
+  queue. Keep the tab open; everyone follows its player.
+- **The FeatherTune Rooms extension** for Chrome, Edge and other Chromium
+  browsers: shares whatever plays in a YouTube or YouTube Music tab, and lets
+  guests search YouTube. Songs guests add play before YouTube's autoplay.
+  Download `feathertune-extension.zip` from the web app, unzip it, open
+  `chrome://extensions`, turn on Developer mode and choose Load unpacked. Build
+  it yourself with `npm run build:extension` (output in `dist-extension`).
+
 How it works:
 
-- The host's FeatherTune app is the one source of truth, exactly as it is for
-  the Discord bot. Guests receive its state and send requests back.
+- The host is the one source of truth, as the app is for the Discord bot.
+  Guests receive its state and send requests back. All three hosts share
+  `src/room/host.ts`; the browser hosts keep their queue with
+  `src/room/queue.ts`.
 - Guests connect straight to the host over WebRTC using
   [Trystero](https://github.com/dmotz/trystero). Free public Nostr relays only
   introduce the peers; the room ID doubles as the password that encrypts that

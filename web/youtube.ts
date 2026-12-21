@@ -11,6 +11,9 @@ export interface YouTubePlayer {
   stopVideo(): void
   seekTo(seconds: number, allowSeekAhead: boolean): void
   getCurrentTime(): number
+  getDuration(): number
+  /** isLive is set for live streams, whose times differ between players. */
+  getVideoData?(): { video_id?: string; isLive?: boolean }
   getPlayerState(): number
   setVolume(volume: number): void
   mute(): void

@@ -1,4 +1,4 @@
-# Publishes the listen-together web app to GitHub Pages:
+# Publishes the listen-together web app (and the extension zip) to GitHub Pages:
 # https://fancyducky.github.io/FeatherTune/
 name: Web app
 
@@ -9,7 +9,9 @@ on:
       - 'web/**'
       - 'src/room/**'
       - 'src/types.ts'
+      - 'extension/**'
       - 'vite.web.config.ts'
+      - 'vite.extension.config.ts'
       - 'package.json'
       - 'package-lock.json'
       - '.github/workflows/pages.yml'
@@ -35,6 +37,9 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npx vite build --config vite.web.config.ts
+      # The browser extension, offered for download from the web app.
+      - run: npx vite build --config vite.extension.config.ts
+      - run: cd dist-extension && zip -r ../dist-web/feathertune-extension.zip .
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist-web

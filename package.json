@@ -1,13 +1,14 @@
 {
   "name": "feathertune",
   "private": true,
-  "version": "0.8.0",
+  "version": "0.9.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
     "web": "vite --config vite.web.config.ts",
     "build:web": "tsc -b && vite build --config vite.web.config.ts",
+    "build:extension": "tsc -b && vite build --config vite.extension.config.ts",
     "lint": "oxlint",
     "preview": "vite preview",
     "tauri": "tauri",

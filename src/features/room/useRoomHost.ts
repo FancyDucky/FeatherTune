@@ -1,34 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { joinRoom } from 'trystero'
 import { api } from '../../api'
-import {
-  ACTIONS,
-  ROOM_APP_ID,
-  fromRoomSong,
-  newRoomId,
-  roomLink,
-  toRoomSong,
-  type RoomHello,
-  type RoomRequest,
-  type RoomSong,
-  type RoomState,
-} from '../../room/protocol'
+import { hostRoom, type HostedRoom, type Listener } from '../../room/host'
+import { fromRoomSong, newRoomId, roomLink, toRoomSong, type RoomState } from '../../room/protocol'
 import type { useAudioPlayer } from '../player/useAudioPlayer'
 import { applyRemoteRequest } from '../remote/applyRequest'
 
 type Player = ReturnType<typeof useAudioPlayer>
-type TrysteroRoom = ReturnType<typeof joinRoom>
 
 /** How often guests are reminded where the song is. */
 const HEARTBEAT_MS = 5_000
 /** A jump in position bigger than this (seconds) was a seek. */
 const SEEK_THRESHOLD = 2.5
-const SEARCH_RESULTS = 12
 
-export interface Listener {
-  peerId: string
-  name: string
-}
+export type { Listener }
 
 export type RoomPhase = 'off' | 'starting' | 'live' | 'error'
 
@@ -49,12 +33,10 @@ export function useRoomHost(player: Player, onNotice: (message: string) => void)
   noticeRef.current = onNotice
   const settings = useRef({ guestControl: true, hostName: 'FeatherTune' })
   settings.current = { guestControl, hostName }
-  const room = useRef<{ room: TrysteroRoom; send: (state: RoomState, to?: string) => void } | null>(
-    null,
-  )
+  const room = useRef<HostedRoom | null>(null)
   const lastSent = useRef<{ position: number; at: number; playing: boolean } | null>(null)
 
-  const snapshot = useCallback((): RoomState => {
+  const snapshot = useCallback((): Omit<RoomState, 'sentAt'> => {
     const current = playerRef.current
     const index = current.currentIndex
     const playing = current.status === 'playing' || current.status === 'loading'
@@ -62,22 +44,21 @@ export function useRoomHost(player: Player, onNotice: (message: string) => void)
       song: current.current ? toRoomSong(current.current) : null,
       playing,
       position: current.currentTime,
-      sentAt: Date.now(),
       upcoming: current.queue.slice(index + 1, index + 21).map(toRoomSong),
       shuffle: current.shuffle,
       guestControl: settings.current.guestControl,
       hostName: settings.current.hostName,
+      canSearch: true,
     }
   }, [])
 
   const broadcast = useCallback(
     (to?: string) => {
       if (!room.current) return
-      const state = snapshot()
+      const state = room.current.broadcast(to)
       lastSent.current = { position: state.position, at: performance.now(), playing: state.playing }
-      room.current.send(state, to)
     },
-    [snapshot],
+    [],
   )
 
   const stop = useCallback(async () => {
@@ -87,12 +68,12 @@ export function useRoomHost(player: Player, onNotice: (message: string) => void)
     setPhase('off')
     void api.setSetting('room_active', 'false')
     void api.discordSetRoom(null).catch(() => undefined)
-    if (current) await current.room.leave()
+    if (current) await current.leave()
   }, [])
 
   const start = useCallback(
     async (id?: string) => {
-      if (room.current) await room.current.room.leave()
+      if (room.current) await room.current.leave()
       room.current = null
       const roomKey = id ?? (await api.getSetting('room_id')) ?? newRoomId()
       void api.setSetting('room_id', roomKey)
@@ -101,79 +82,23 @@ export function useRoomHost(player: Player, onNotice: (message: string) => void)
       setProblem(null)
       setPhase('starting')
       try {
-        const joined = joinRoom({ appId: ROOM_APP_ID, password: roomKey }, roomKey)
-        const state = joined.makeAction<RoomState>(ACTIONS.state)
-        const requests = joined.makeAction<RoomRequest>(ACTIONS.request)
-        const hello = joined.makeAction<RoomHello>(ACTIONS.hello)
-        const search = joined.makeAction<string, RoomSong[]>(ACTIONS.search, {
-          kind: 'request',
-        })
-        const clock = joined.makeAction<number, number>(ACTIONS.clock, { kind: 'request' })
-
-        room.current = {
-          room: joined,
-          send: (value, to) => void state.send(value, to ? { target: to } : undefined),
-        }
-        joined.onPeerJoin(({ peerId }) => {
-          setListeners((list) =>
-            list.some((item) => item.peerId === peerId)
-              ? list
-              : [...list, { peerId, name: 'Someone' }],
-          )
-          broadcast(peerId)
-        })
-        joined.onPeerLeave(({ peerId }) =>
-          setListeners((list) => list.filter((item) => item.peerId !== peerId)),
-        )
-        hello.onMessage((data, { peerId }) => {
-          const name = typeof data?.name === 'string' ? data.name.trim().slice(0, 40) : ''
-          if (!name) return
-          setListeners((list) => {
-            const known = list.some((item) => item.peerId === peerId)
-            if (!known) noticeRef.current(`${name} joined your room.`)
-            return known
-              ? list.map((item) => (item.peerId === peerId ? { ...item, name } : item))
-              : [...list, { peerId, name }]
-          })
-        })
-        clock.onRequest(() => Date.now())
-        search.onRequest(async (query) => {
-          if (typeof query !== 'string' || !query.trim() || !settings.current.guestControl)
-            return []
-          const songs = await api.search(query.trim().slice(0, 200), 0)
-          return songs
-            .map(toRoomSong)
-            .filter((song) => song.playable)
-            .slice(0, SEARCH_RESULTS)
-        })
-        requests.onMessage((data) => {
-          if (!settings.current.guestControl || !data || typeof data.action !== 'string') return
-          const by =
-            typeof data.by === 'string' && data.by.trim() ? data.by.trim().slice(0, 40) : 'A guest'
-          const song = fromRoomSong(data.song)
-          const needsSong = !['resume', 'pause', 'skip', 'previous', 'stop', 'clear', 'shuffleOn', 'shuffleOff'].includes(
-            data.action,
-          )
-          if (needsSong && !song) return
-          applyRemoteRequest(
-            playerRef.current,
-            {
-              action: data.action,
-              songs: song ? [song] : [],
-              requestedBy: by,
-              position:
-                typeof data.position === 'number' && data.position >= 0
-                  ? Math.floor(data.position)
-                  : undefined,
-            },
-            noticeRef.current,
-            'the room',
-          )
-        })
-        joined.onError((error) => {
-          if (error.code === 'relay-failed') {
-            setProblem("Couldn't reach the room relays. Check your internet connection.")
-          }
+        room.current = hostRoom(roomKey, {
+          state: snapshot,
+          guestControl: () => settings.current.guestControl,
+          listeners: setListeners,
+          joined: (name) => noticeRef.current(`${name} joined your room.`),
+          problem: setProblem,
+          search: async (query) =>
+            (await api.search(query, 0)).map(toRoomSong).filter((song) => song.playable),
+          request: ({ action, song, position, by }) => {
+            const full = fromRoomSong(song)
+            applyRemoteRequest(
+              playerRef.current,
+              { action, songs: full ? [full] : [], requestedBy: by, position },
+              noticeRef.current,
+              'the room',
+            )
+          },
         })
         setPhase('live')
         void api.discordSetRoom(roomLink(roomKey)).catch(() => undefined)
@@ -183,7 +108,7 @@ export function useRoomHost(player: Player, onNotice: (message: string) => void)
         setProblem(caught instanceof Error ? caught.message : String(caught))
       }
     },
-    [broadcast],
+    [snapshot],
   )
 
   /** Makes a fresh link, so the old one stops working. */
@@ -218,7 +143,7 @@ export function useRoomHost(player: Player, onNotice: (message: string) => void)
       if (active === 'true' && id) void start(id)
     })
     return () => {
-      void room.current?.room.leave()
+      void room.current?.leave()
       room.current = null
     }
   }, [start])

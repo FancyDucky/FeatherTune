@@ -6,7 +6,9 @@
  * Nostr relays only introduce the peers; the room ID doubles as the password
  * that encrypts that introduction, so a room can only be found with its link.
  *
- * The host's FeatherTune queue is the one source of truth. The host sends its
+ * Hosts are the FeatherTune app, the web app (pasted links) or the browser
+ * extension (whatever plays in a YouTube tab). The host is the one source of
+ * truth. The host sends its
  * state to guests; guests send requests back, the same ones the Discord bot
  * sends, and the host carries them out.
  */
@@ -49,6 +51,11 @@ export interface RoomState {
   guestControl: boolean
   /** Shown to guests, e.g. "Jay's FeatherTune". */
   hostName: string
+  /**
+   * False when the host can't search YouTube and only takes links (the web
+   * app). Missing means it can, as older FeatherTune versions could.
+   */
+  canSearch?: boolean
 }
 
 /** A guest asking the host to do something. */
@@ -81,28 +88,44 @@ export function toRoomSong(song: Song): RoomSong {
   }
 }
 
+/** Keeps only the parts of a song from someone else that are safe to use. */
+export function cleanRoomSong(song: unknown): RoomSong | null {
+  if (!song || typeof song !== 'object') return null
+  const raw = song as Partial<Record<keyof RoomSong, unknown>>
+  if (typeof raw.id !== 'string' || !isYouTubeId(raw.id)) return null
+  const text = (value: unknown, fallback: string) =>
+    typeof value === 'string' && value.trim() ? value.slice(0, 300) : fallback
+  return {
+    id: raw.id,
+    title: text(raw.title, 'YouTube video'),
+    artist: text(raw.artist, ''),
+    thumbnail:
+      typeof raw.thumbnail === 'string' && raw.thumbnail.startsWith('https://')
+        ? raw.thumbnail
+        : null,
+    duration:
+      typeof raw.duration === 'number' && Number.isFinite(raw.duration) && raw.duration > 0
+        ? raw.duration
+        : null,
+    playable: true,
+  }
+}
+
 /**
  * Turns a song a guest sent back into a full song for the host's queue,
  * keeping only fields that are safe to take from someone else. Returns null
  * for anything that isn't a YouTube video.
  */
-export function fromRoomSong(song: RoomSong | undefined): Song | null {
-  if (!song || typeof song.id !== 'string' || !isYouTubeId(song.id)) return null
-  const text = (value: unknown, fallback: string) =>
-    typeof value === 'string' && value.trim() ? value.slice(0, 300) : fallback
+export function fromRoomSong(song: RoomSong | undefined | null): Song | null {
+  const clean = cleanRoomSong(song)
+  if (!clean) return null
   return {
-    id: song.id,
-    title: text(song.title, 'YouTube video'),
-    artist: text(song.artist, ''),
-    thumbnail:
-      typeof song.thumbnail === 'string' && song.thumbnail.startsWith('https://')
-        ? song.thumbnail
-        : null,
-    duration:
-      typeof song.duration === 'number' && Number.isFinite(song.duration)
-        ? song.duration
-        : null,
-    webpageUrl: `https://www.youtube.com/watch?v=${song.id}`,
+    id: clean.id,
+    title: clean.title,
+    artist: clean.artist,
+    thumbnail: clean.thumbnail,
+    duration: clean.duration,
+    webpageUrl: `https://www.youtube.com/watch?v=${clean.id}`,
     genres: [],
     rating: null,
     favorite: false,
@@ -112,6 +135,51 @@ export function fromRoomSong(song: RoomSong | undefined): Song | null {
     localPath: null,
     hidden: false,
     disliked: false,
+  }
+}
+
+/** The YouTube video IDs in the links in some pasted text. */
+export function youTubeIdsIn(text: string): string[] {
+  const ids: string[] = []
+  for (const word of text.split(/[\s,]+/)) {
+    if (!/youtu\.?be/i.test(word)) continue
+    let id: string | null = null
+    try {
+      const url = new URL(/^https?:\/\//i.test(word) ? word : `https://${word}`)
+      const host = url.hostname.toLowerCase().replace(/^(www|m|music)\./, '')
+      if (host === 'youtu.be') id = url.pathname.slice(1, 12)
+      else if (host === 'youtube.com' || host === 'youtube-nocookie.com') {
+        id =
+          url.searchParams.get('v') ??
+          /^\/(?:shorts|embed|live|v)\/([^/?#]{11})/.exec(url.pathname)?.[1] ??
+          null
+      }
+    } catch {
+      id = null
+    }
+    if (id && isYouTubeId(id) && !ids.includes(id)) ids.push(id)
+  }
+  return ids
+}
+
+/** Looks up a video's title and channel with YouTube's public oEmbed. */
+export async function lookUpYouTube(id: string): Promise<RoomSong> {
+  const fallback: RoomSong = {
+    id,
+    title: 'YouTube video',
+    artist: '',
+    thumbnail: `https://i.ytimg.com/vi/${id}/hqdefault.jpg`,
+    duration: null,
+    playable: true,
+  }
+  try {
+    const watch = encodeURIComponent(`https://www.youtube.com/watch?v=${id}`)
+    const response = await fetch(`https://www.youtube.com/oembed?url=${watch}&format=json`)
+    if (!response.ok) return fallback
+    const data = (await response.json()) as { title?: string; author_name?: string }
+    return cleanRoomSong({ ...fallback, title: data.title, artist: data.author_name }) ?? fallback
+  } catch {
+    return fallback
   }
 }
 

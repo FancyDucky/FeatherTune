@@ -1,6 +1,13 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { positionNow, roomIdFromHash, type RoomSong, type RoomState } from '../src/room/protocol'
-import { useRoomGuest } from './useRoomGuest'
+import {
+  positionNow,
+  roomIdFromHash,
+  type RoomRequest,
+  type RoomSong,
+  type RoomState,
+} from '../src/room/protocol'
+import { useRoomGuest, type GuestPhase } from './useRoomGuest'
+import { useWebHost, type WebHost } from './useWebHost'
 import {
   PLAYER_STATE,
   describePlayerError,
@@ -9,24 +16,43 @@ import {
 } from './youtube'
 
 const RELEASES = 'https://github.com/FancyDucky/FeatherTune/releases'
+const EXTENSION_ZIP = './feathertune-extension.zip'
+
+/** What the room page needs, whether this browser is a guest or the host. */
+interface RoomController {
+  phase: GuestPhase
+  state: RoomState | null
+  clockOffset: number
+  send: (action: RoomRequest['action'], song?: RoomSong, position?: number) => void
+  searchSongs: (query: string) => Promise<RoomSong[]>
+}
+
+type Route = { kind: 'landing' } | { kind: 'host' } | { kind: 'room'; roomId: string }
+
+function routeFrom(hash: string): Route {
+  if (/^#host\b/.test(hash)) return { kind: 'host' }
+  const roomId = roomIdFromHash(hash)
+  return roomId ? { kind: 'room', roomId } : { kind: 'landing' }
+}
 /** Seconds the web player may drift from the host before it catches up. */
 const DRIFT_SECONDS = 1.5
 
 export function WebApp() {
-  const [roomId, setRoomId] = useState(() => roomIdFromHash(window.location.hash))
+  const [route, setRoute] = useState(() => routeFrom(window.location.hash))
   const [name, setName] = useState(() => localStorage.getItem('feathertune-name') ?? '')
   const [joined, setJoined] = useState(false)
 
   useEffect(() => {
     const onHash = () => {
-      setRoomId(roomIdFromHash(window.location.hash))
+      setRoute(routeFrom(window.location.hash))
       setJoined(false)
     }
     window.addEventListener('hashchange', onHash)
     return () => window.removeEventListener('hashchange', onHash)
   }, [])
 
-  if (!roomId) return <Landing />
+  if (route.kind === 'landing') return <Landing />
+  if (route.kind === 'host') return <HostRoom />
   if (!joined) {
     return (
       <Join
@@ -39,7 +65,7 @@ export function WebApp() {
       />
     )
   }
-  return <Room roomId={roomId} name={name} />
+  return <GuestRoom roomId={route.roomId} name={name} />
 }
 
 function Brand() {
@@ -63,12 +89,38 @@ function Landing() {
           bot.
         </p>
         <p>
-          <strong>Got a room link?</strong> Open it and you'll land in the room. Ask whoever is
-          hosting to share one from FeatherTune → Settings → Listen together.
+          <strong>Got a room link?</strong> Open it and you'll land in the room.
         </p>
-        <a className="button" href={RELEASES}>
-          Get FeatherTune for Windows
-        </a>
+      </section>
+      <section className="card hero">
+        <h2>Host a room</h2>
+        <div className="host-options">
+          <div>
+            <h3>Right here</h3>
+            <p>Paste YouTube links to build a queue. Keep this tab open while you host.</p>
+            <a className="button" href="#host">
+              Host in this browser
+            </a>
+          </div>
+          <div>
+            <h3>From YouTube in Chrome or Edge</h3>
+            <p>
+              Share whatever you play on YouTube, and let guests search for songs. Unzip it,
+              open <code>chrome://extensions</code>, turn on Developer mode and choose
+              <em> Load unpacked</em>.
+            </p>
+            <a className="button secondary" href={EXTENSION_ZIP} download>
+              Get the extension
+            </a>
+          </div>
+          <div>
+            <h3>From the FeatherTune app</h3>
+            <p>Search everything, play your downloads, and bring the Discord bot along.</p>
+            <a className="button secondary" href={RELEASES}>
+              Get FeatherTune for Windows
+            </a>
+          </div>
+        </div>
       </section>
     </main>
   )
@@ -104,17 +156,46 @@ function Join({ name, onJoin }: { name: string; onJoin: (name: string) => void }
   )
 }
 
-function Room({ roomId, name }: { roomId: string; name: string }) {
-  const room = useRoomGuest(roomId, name)
-  const { state, clockOffset, phase, send } = room
+function useListenPrefs() {
   const [listening, setListening] = useState(true)
-  const [volume, setVolume] = useState(() => Number(localStorage.getItem('feathertune-volume') ?? 80))
-  const playback = useSyncedPlayer(state, clockOffset, listening, volume)
-  const control = Boolean(state?.guestControl) && phase === 'connected'
-
+  const [volume, setVolume] = useState(() =>
+    Number(localStorage.getItem('feathertune-volume') ?? 80),
+  )
   useEffect(() => {
     localStorage.setItem('feathertune-volume', String(volume))
   }, [volume])
+  return { listening, setListening, volume, setVolume }
+}
+
+type ListenPrefs = ReturnType<typeof useListenPrefs>
+
+function GuestRoom({ roomId, name }: { roomId: string; name: string }) {
+  const room = useRoomGuest(roomId, name)
+  const prefs = useListenPrefs()
+  const playback = useSyncedPlayer(room.state, room.clockOffset, prefs.listening, prefs.volume)
+  return <RoomView room={room} playback={playback} prefs={prefs} />
+}
+
+function HostRoom() {
+  const prefs = useListenPrefs()
+  const host = useWebHost(prefs.listening, prefs.volume)
+  return <RoomView room={host} playback={host.playback} prefs={prefs} host={host} />
+}
+
+function RoomView({
+  room,
+  playback,
+  prefs,
+  host,
+}: {
+  room: RoomController
+  playback: { mount: (element: HTMLDivElement | null) => void; problem: string | null }
+  prefs: ListenPrefs
+  host?: WebHost
+}) {
+  const { state, clockOffset, phase, send } = room
+  const { listening, setListening, volume, setVolume } = prefs
+  const control = Boolean(host) || (Boolean(state?.guestControl) && phase === 'connected')
 
   useEffect(() => {
     document.title = state?.song ? `${state.song.title} · FeatherTune` : 'FeatherTune · Listen together'
@@ -126,22 +207,30 @@ function Room({ roomId, name }: { roomId: string; name: string }) {
         <Brand />
         <div className="room-title">
           <strong>{state?.hostName || 'FeatherTune room'}</strong>
-          <span className={`pill ${phase}`}>
-            {phase === 'connected'
-              ? 'Connected'
-              : phase === 'connecting'
-                ? 'Connecting…'
-                : 'Host offline'}
-          </span>
+          {host ? (
+            <span className="pill connected">
+              Hosting · {host.listeners.length} listening
+            </span>
+          ) : (
+            <span className={`pill ${phase}`}>
+              {phase === 'connected'
+                ? 'Connected'
+                : phase === 'connecting'
+                  ? 'Connecting…'
+                  : 'Host offline'}
+            </span>
+          )}
         </div>
       </header>
 
-      {phase === 'host-missing' && (
+      {!host && phase === 'host-missing' && (
         <p className="banner">
-          The host isn't reachable right now. Their FeatherTune needs to be open with the room
-          on. This page keeps trying.
+          The host isn't reachable right now. Their FeatherTune app, hosting tab or extension
+          needs to stay open. This page keeps trying.
         </p>
       )}
+
+      {host && <HostPanel host={host} />}
 
       <section className="card now-playing">
         <div className="video">
@@ -196,7 +285,7 @@ function Room({ roomId, name }: { roomId: string; name: string }) {
               className={`listen-toggle ${listening ? 'on' : ''}`}
               onClick={() => setListening((value) => !value)}
             >
-              {listening ? '🔊 Playing on this device' : '🔇 Not playing here'}
+              {listening ? '🔊 Playing on this device' : host ? '🔇 Muted here' : '🔇 Not playing here'}
             </button>
             <input
               type="range"
@@ -211,11 +300,16 @@ function Room({ roomId, name }: { roomId: string; name: string }) {
           {!control && phase === 'connected' && (
             <p className="hint">The host has turned off listener controls.</p>
           )}
+          {host && (
+            <p className="hint">
+              Everyone follows the player here, so keep this tab open. Muting it is fine.
+            </p>
+          )}
         </div>
       </section>
 
       <div className="columns">
-        {control && <Search room={room} />}
+        {control && <Search room={room} linksOnly={state?.canSearch === false} />}
         <UpNext state={state} control={control} send={send} />
       </div>
     </main>
@@ -266,8 +360,10 @@ function IconButton({
 
 function clock(seconds: number) {
   const total = Math.max(0, Math.floor(seconds))
-  const minutes = Math.floor(total / 60)
-  return `${minutes}:${String(total % 60).padStart(2, '0')}`
+  const hours = Math.floor(total / 3600)
+  const minutes = Math.floor(total / 60) % 60
+  const rest = String(total % 60).padStart(2, '0')
+  return hours ? `${hours}:${String(minutes).padStart(2, '0')}:${rest}` : `${minutes}:${rest}`
 }
 
 function Progress({ state, clockOffset }: { state: RoomState; clockOffset: number }) {
@@ -305,7 +401,67 @@ function SongLine({ song, index }: { song: RoomSong; index?: number }) {
   )
 }
 
-function Search({ room }: { room: ReturnType<typeof useRoomGuest> }) {
+function HostPanel({ host }: { host: WebHost }) {
+  const [copied, setCopied] = useState(false)
+  const copy = async () => {
+    await navigator.clipboard.writeText(host.link)
+    setCopied(true)
+    window.setTimeout(() => setCopied(false), 1500)
+  }
+  return (
+    <section className="card host-panel">
+      <div className="host-link">
+        <label className="field">
+          Room link: share it with whoever you want to listen
+          <span className="search">
+            <input readOnly value={host.link} onFocus={(event) => event.target.select()} />
+            <button className="button" onClick={() => void copy()}>
+              {copied ? 'Copied ✓' : 'Copy'}
+            </button>
+          </span>
+        </label>
+        {host.notice && <p className="hint">{host.notice}</p>}
+      </div>
+      <div className="host-settings">
+        <label className="field">
+          Room name
+          <input
+            value={host.hostName}
+            maxLength={40}
+            onChange={(event) => host.setHostName(event.target.value)}
+          />
+        </label>
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={host.guestControl}
+            onChange={(event) => host.setGuestControl(event.target.checked)}
+          />
+          Listeners can control the music
+        </label>
+        <p className="hint">
+          {host.listeners.length
+            ? `Listening: ${host.listeners.map((listener) => listener.name).join(', ')}`
+            : 'No one else is here yet.'}
+        </p>
+        <div className="row-actions">
+          <button
+            onClick={() => {
+              if (window.confirm('Make a new link? The old one stops working.')) host.newLink()
+            }}
+          >
+            New link
+          </button>
+          <a className="row-link" href="#">
+            Stop hosting
+          </a>
+        </div>
+      </div>
+    </section>
+  )
+}
+
+function Search({ room, linksOnly }: { room: RoomController; linksOnly: boolean }) {
   const [query, setQuery] = useState('')
   const [results, setResults] = useState<RoomSong[]>([])
   const [busy, setBusy] = useState(false)
@@ -320,7 +476,13 @@ function Search({ room }: { room: ReturnType<typeof useRoomGuest> }) {
     try {
       const songs = await room.searchSongs(query.trim())
       setResults(songs)
-      if (!songs.length) setProblem('No songs found.')
+      if (!songs.length) {
+        setProblem(
+          linksOnly
+            ? 'Paste a YouTube link, like youtube.com/watch?v=… or youtu.be/…'
+            : 'No songs found.',
+        )
+      }
     } catch {
       setProblem("The host didn't answer. Try again in a moment.")
     } finally {
@@ -341,14 +503,17 @@ function Search({ room }: { room: ReturnType<typeof useRoomGuest> }) {
         <input
           value={query}
           onChange={(event) => setQuery(event.target.value)}
-          placeholder="Search YouTube or paste a link"
-          aria-label="Search for a song"
+          placeholder={linksOnly ? 'Paste YouTube links' : 'Search YouTube or paste a link'}
+          aria-label={linksOnly ? 'YouTube links' : 'Search for a song'}
         />
         <button className="button" type="submit" disabled={busy}>
-          {busy ? '…' : 'Search'}
+          {busy ? '…' : linksOnly ? 'Find' : 'Search'}
         </button>
       </form>
       {problem && <p className="hint">{problem}</p>}
+      {linksOnly && !problem && !results.length && (
+        <p className="hint">This room takes YouTube links. Paste one or several.</p>
+      )}
       <ul className="list">
         {results.map((song) => (
           <li key={song.id}>
@@ -381,7 +546,7 @@ function UpNext({
 }: {
   state: RoomState | null
   control: boolean
-  send: ReturnType<typeof useRoomGuest>['send']
+  send: RoomController['send']
 }) {
   const upcoming = state?.upcoming ?? []
   return (
@@ -520,7 +685,7 @@ function useSyncedPlayer(
     if (playing) yt.playVideo()
     else {
       yt.pauseVideo()
-      yt.seekTo(expected(), true)
+      if (!yt.getVideoData?.().isLive) yt.seekTo(expected(), true)
     }
   }, [ready, songId, playing, listening])
 
@@ -539,6 +704,8 @@ function useSyncedPlayer(
         if (yt.getPlayerState() === PLAYER_STATE.PAUSED) yt.playVideo()
         return
       }
+      // Live streams just play live: their times can't be compared.
+      if (yt.getVideoData?.().isLive) return
       const target = expected()
       const drift = Math.abs(yt.getCurrentTime() - target)
       if (drift > DRIFT_SECONDS && performance.now() - lastSeek.current > 3_000) {
