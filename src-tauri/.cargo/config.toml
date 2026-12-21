@@ -1,0 +1,5 @@
+# libopus (needed by the Discord voice connection) is built with CMake.
+# CMake 4.1 does not know the Visual Studio 2026 generator yet, so use the
+# Visual Studio 2022 C++ tools that are also installed on this machine.
+[env]
+CMAKE_GENERATOR = "Visual Studio 17 2022"
