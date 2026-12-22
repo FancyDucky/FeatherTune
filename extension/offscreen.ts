@@ -1,17 +1,22 @@
 /**
- * Holds the room while a tab is shared. What plays in the tab is the truth;
- * guests' requests become commands for the tab, and songs they add wait in
- * a queue that plays before YouTube's own autoplay.
+ * Holds the room, either ours while a tab is shared or someone else's we've
+ * joined to add songs (guest.ts).
+ *
+ * While a tab is shared, what plays in it is the truth; guests' requests
+ * become commands for the tab, and songs they add wait in a queue that plays
+ * before YouTube's own autoplay.
  */
 import { hostRoom, type HostRequest, type HostedRoom } from '../src/room/host'
 import { cleanRoomSong, roomLink, type RoomState } from '../src/room/protocol'
 import { EMPTY_QUEUE, advance, applyQueueRequest, playingElsewhere, type RoomQueue } from '../src/room/queue'
+import { joinToQueue, type QueueGuest } from './guest'
 import type { Message, RoomSettings, RoomStatus, TabCommand } from './messages'
 import { searchYouTube } from './youtubeSearch'
 
 const HEARTBEAT_MS = 5_000
 const SEEK_THRESHOLD = 2.5
 
+let guest: QueueGuest | null = null
 let room: HostedRoom | null = null
 let settings: RoomSettings | null = null
 let tabId: number | null = null
@@ -121,6 +126,19 @@ function start(next: RoomSettings) {
 
 chrome.runtime.onMessage.addListener((message: Message, sender, respond) => {
   switch (message?.type) {
+    case 'offscreen-join':
+      guest ??= joinToQueue(message.roomId, message.name, (joined) => report({ joined }))
+      guest.setName(message.name)
+      respond(true)
+      return
+    case 'offscreen-leave':
+      void Promise.resolve(guest?.leave()).finally(() => respond(true))
+      return true
+    case 'add-to-room':
+      // Only the popup adds songs, never a script in a web page.
+      if (!guest || !sender.url?.startsWith(chrome.runtime.getURL(''))) return
+      guest.add(message.videos).then(respond, () => respond(0))
+      return true
     case 'offscreen-start':
       tabId = message.tabId
       queue = EMPTY_QUEUE

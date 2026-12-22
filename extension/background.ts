@@ -23,8 +23,15 @@ async function status(): Promise<RoomStatus> {
   return { ...STATUS_OFF, ...(await chrome.storage.session.get('status')).status }
 }
 
-async function setStatus(change: Partial<RoomStatus>) {
-  await chrome.storage.session.set({ status: { ...(await status()), ...change } })
+/** One change at a time, so two reports close together can't undo each other. */
+let changing: Promise<unknown> = Promise.resolve()
+
+function setStatus(change: Partial<RoomStatus>) {
+  const result = changing.then(async () => {
+    await chrome.storage.session.set({ status: { ...(await status()), ...change } })
+  })
+  changing = result.catch(() => undefined)
+  return result
 }
 
 async function hasOffscreen() {
@@ -49,19 +56,31 @@ async function tellTab(tabId: number | null, message: Message) {
   await chrome.tabs.sendMessage(tabId, message).catch(() => undefined)
 }
 
+async function openOffscreen() {
+  if (await hasOffscreen()) return
+  await chrome.offscreen.createDocument({
+    url: OFFSCREEN,
+    reasons: ['WEB_RTC'],
+    justification: 'Holds the peer-to-peer connections of the listen-together room.',
+  })
+}
+
+/** Joins someone else's room to add songs to it, instead of sharing a tab. */
+async function join(roomId: string, name: string) {
+  await stop()
+  await setStatus({ ...STATUS_OFF, phase: 'joined' })
+  await openOffscreen()
+  await toOffscreen({ type: 'offscreen-join', roomId, name })
+}
+
 async function share(tabId: number) {
+  if ((await status()).phase === 'joined') await stop()
   const previous = await status()
   if (previous.tabId !== null && previous.tabId !== tabId) {
     await tellTab(previous.tabId, { type: 'shared', shared: false })
   }
   await setStatus({ ...STATUS_OFF, phase: 'starting', tabId })
-  if (!(await hasOffscreen())) {
-    await chrome.offscreen.createDocument({
-      url: OFFSCREEN,
-      reasons: ['WEB_RTC'],
-      justification: 'Holds the peer-to-peer connections of the listen-together room.',
-    })
-  }
+  await openOffscreen()
   await toOffscreen({ type: 'offscreen-start', settings: await settings(), tabId })
   await tellTab(tabId, { type: 'shared', shared: true })
 }
@@ -69,8 +88,16 @@ async function share(tabId: number) {
 async function stop() {
   const current = await status()
   await tellTab(current.tabId, { type: 'shared', shared: false })
-  if (await hasOffscreen()) await chrome.offscreen.closeDocument()
-  await chrome.storage.session.set({ status: STATUS_OFF })
+  if (await hasOffscreen()) {
+    // Say goodbye first, so the host sees us go right away.
+    if (current.phase === 'joined') {
+      await chrome.runtime
+        .sendMessage({ type: 'offscreen-leave' } satisfies Message)
+        .catch(() => undefined)
+    }
+    await chrome.offscreen.closeDocument()
+  }
+  await setStatus(STATUS_OFF)
 }
 
 async function changeSettings(change: Extract<Message, { type: 'change-settings' }>) {
@@ -79,7 +106,9 @@ async function changeSettings(change: Extract<Message, { type: 'change-settings'
   if (typeof change.hostName === 'string') value.hostName = change.hostName.slice(0, 40)
   if (change.newLink) value.roomId = newRoomId()
   await chrome.storage.local.set({ settings: value })
-  if (await hasOffscreen()) await toOffscreen({ type: 'offscreen-settings', settings: value })
+  if ((await status()).phase === 'live') {
+    await toOffscreen({ type: 'offscreen-settings', settings: value })
+  }
 }
 
 chrome.runtime.onMessage.addListener((message: Message, sender, respond) => {
@@ -93,6 +122,16 @@ chrome.runtime.onMessage.addListener((message: Message, sender, respond) => {
         },
       )
       return true
+    case 'join-room':
+      join(message.roomId, message.name).then(
+        () => respond({ ok: true }),
+        (error: Error) => {
+          void stop().then(() => setStatus({ problem: error.message }))
+          respond({ ok: false })
+        },
+      )
+      return true
+    case 'leave-room':
     case 'stop-sharing':
       void stop().then(() => respond({ ok: true }))
       return true

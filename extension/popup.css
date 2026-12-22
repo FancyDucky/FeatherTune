@@ -135,3 +135,56 @@ button.danger {
 .problem {
   color: var(--danger);
 }
+
+button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+/* Joining someone else's room. */
+.join {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+
+.join p {
+  margin: 2px 0 10px;
+}
+
+.join button {
+  width: 100%;
+}
+
+.videos {
+  max-height: 210px;
+  margin: 0 0 10px;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.videos li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.videos .title {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.videos small {
+  display: block;
+  color: var(--accent);
+}
+
+.videos button {
+  flex: none;
+}

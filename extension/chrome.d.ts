@@ -23,13 +23,21 @@ declare namespace chrome {
       id?: number
       url?: string
       title?: string
+      active?: boolean
       windowId: number
     }
-    function query(query: { active?: boolean; currentWindow?: boolean }): Promise<Tab[]>
+    function query(query: {
+      active?: boolean
+      currentWindow?: boolean
+      url?: string[]
+    }): Promise<Tab[]>
     function get(tabId: number): Promise<Tab>
     function sendMessage(tabId: number, message: unknown): Promise<unknown>
     function create(properties: { url: string }): Promise<Tab>
     function update(tabId: number, properties: { active?: boolean }): Promise<Tab>
+    const onUpdated: {
+      addListener(callback: (tabId: number, change: { title?: string; url?: string }) => void): void
+    }
     const onRemoved: { addListener(callback: (tabId: number) => void): void }
   }
   namespace windows {

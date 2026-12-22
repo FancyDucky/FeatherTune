@@ -59,6 +59,8 @@ Rooms can be hosted three ways, and guests always just open the link:
   Download `feathertune-extension.zip` from the web app, unzip it, open
   `chrome://extensions`, turn on Developer mode and choose Load unpacked. Build
   it yourself with `npm run build:extension` (output in `dist-extension`).
+  It can also **join** any room, to add the YouTube videos you have open to its
+  queue.
 
 To **listen** to someone else's room in the FeatherTune app, paste its link or
 code into the search box: Search turns into Join. FeatherTune then plays the

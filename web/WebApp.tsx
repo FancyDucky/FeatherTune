@@ -105,7 +105,8 @@ function Landing() {
           <div>
             <h3>From YouTube in Chrome or Edge</h3>
             <p>
-              Share whatever you play on YouTube, and let guests search for songs. Unzip it,
+              Share whatever you play on YouTube, and let guests search for songs. It can also
+              join a room and add the videos you have open. Unzip it,
               open <code>chrome://extensions</code>, turn on Developer mode and choose
               <em> Load unpacked</em>.
             </p>
