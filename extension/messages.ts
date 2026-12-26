@@ -8,7 +8,8 @@
  * - popup.ts is the toolbar button's panel.
  *
  * The extension either shares a tab in its own room or is in someone else's
- * room to add songs (guest.ts), never both.
+ * room to add songs (guest.ts), never both. Separately, one tab's sound can
+ * play in Discord through FeatherTune on this PC (tabAudio.ts).
  */
 import type { GuestPhase } from '../src/room/guest'
 import type { RoomSong } from '../src/room/protocol'
@@ -31,6 +32,7 @@ export type TabCommand =
   | { command: 'pause' }
   | { command: 'restart' }
   | { command: 'next' }
+  | { command: 'previous' }
   | { command: 'load'; videoId: string }
 
 export interface RoomSettings {
@@ -81,6 +83,16 @@ export const STATUS_OFF: RoomStatus = {
   joined: null,
 }
 
+/** The tab whose sound plays in Discord; also in chrome.storage.session. */
+export interface DiscordTab {
+  phase: 'off' | 'starting' | 'live'
+  tabId: number | null
+  title: string | null
+  problem: string | null
+}
+
+export const DISCORD_OFF: DiscordTab = { phase: 'off', tabId: null, title: null, problem: null }
+
 export type Message =
   | TabState
   | TabEnded
@@ -95,13 +107,20 @@ export type Message =
   | { type: 'change-settings'; guestControl?: boolean; hostName?: string; newLink?: boolean }
   | { type: 'join-room'; roomId: string; name: string }
   | { type: 'leave-room' }
+  | { type: 'play-in-discord'; tabId: number }
+  | { type: 'stop-in-discord' }
   // popup → offscreen, which answers with how many songs it sent
   | { type: 'add-to-room'; videos: OpenVideo[] }
   // background → offscreen
   | { type: 'offscreen-join'; roomId: string; name: string }
   | { type: 'offscreen-leave' }
+  | { type: 'offscreen-stop' }
+  | { type: 'offscreen-tab-start'; tabId: number; streamId: string; title: string }
+  | { type: 'offscreen-tab-stop' }
   | { type: 'offscreen-start'; settings: RoomSettings; tabId: number }
   | { type: 'offscreen-settings'; settings: RoomSettings }
   // offscreen → background
   | { type: 'status'; status: Partial<RoomStatus> }
-  | ({ type: 'to-tab' } & TabCommand)
+  | { type: 'discord-tab'; status: Partial<DiscordTab> }
+  // to the shared tab, or the one named
+  | ({ type: 'to-tab'; tabId?: number } & TabCommand)

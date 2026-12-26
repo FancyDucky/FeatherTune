@@ -151,6 +151,8 @@ export interface DiscordStatus {
     channelName: string
   } | null
   volume: number
+  /** What a browser tab is playing through the bot, if one is. */
+  tabTitle: string | null
 }
 
 export interface DiscordSnapshot {

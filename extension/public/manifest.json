@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "FeatherTune Rooms",
-  "version": "0.10.0",
-  "description": "Share what you play on YouTube in a FeatherTune listen-together room, or join a room and add the videos you have open.",
+  "version": "0.11.0",
+  "description": "Share what you play on YouTube in a FeatherTune listen-together room, join a room to add the videos you have open, or play a tab through FeatherTune's Discord bot.",
   "homepage_url": "https://github.com/FancyDucky/FeatherTune",
   "icons": {
     "32": "icons/32.png",
@@ -21,7 +21,7 @@
     "service_worker": "background.js",
     "type": "module"
   },
-  "permissions": ["offscreen", "storage"],
+  "permissions": ["offscreen", "storage", "tabCapture"],
   "host_permissions": ["https://www.youtube.com/*", "https://music.youtube.com/*"],
   "content_scripts": [
     {

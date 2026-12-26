@@ -62,6 +62,9 @@ Rooms can be hosted three ways, and guests always just open the link:
   it yourself with `npm run build:extension` (output in `dist-extension`).
   It can also **join** any room, to add the YouTube videos you have open to its
   queue.
+  **Play this tab in Discord** sends a YouTube tab's sound to the bot in
+  FeatherTune on the same PC, for videos the bot can't play itself. The bot must
+  already be in a voice channel. Pause, skip and back from Discord control the tab.
 
 To **listen** to someone else's room in the FeatherTune app, paste its link or
 code into the search box: Search turns into Join. FeatherTune then plays the

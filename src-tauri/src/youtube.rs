@@ -190,11 +190,12 @@ pub async fn resolve_stream(
     let mut attempt = 0;
     let (value, stream_url) = loop {
         attempt += 1;
-        let value = match run_json(app, args.clone(), None).await {
-            Ok(value) => value,
+        let text = match run(app, args.clone()).await {
+            Ok(text) => text,
             Err(error) if supports_official_player_fallback(&error) => return Err(error),
-            Err(_) => run_json(app, args.clone(), cookie_source).await?,
+            Err(error) => retry_with_cookies(app, args.clone(), cookie_source, error).await?,
         };
+        let value = parse_json(&text)?;
         let stream_url = value
             .get("url")
             .and_then(Value::as_str)
@@ -216,6 +217,10 @@ pub async fn resolve_stream(
 /// lookup (downloads and YouTube's own player).
 pub async fn fetch_chapters(app: &AppHandle, video_id: &str) -> Result<Vec<Chapter>, String> {
     validate_video_id(video_id)?;
+    if limited_recently() {
+        // Chapters are a nicety; don't add to the problem.
+        return Err(LIMITED.into());
+    }
     let args = vec![
         "--dump-single-json".into(),
         "--no-playlist".into(),
@@ -352,17 +357,7 @@ async fn run_download_with_cookie_fallback(
             authenticated_args.extend(args);
             run_download_attempt(app, authenticated_args, song_id, manager)
                 .await
-                .map_err(|cookie_error| {
-                    if cookie_error.to_lowercase().contains("dpapi") {
-                        format!(
-                            "{original_error}\n\n{source_name} cookies could not be decrypted by Windows DPAPI. Export YouTube cookies as a Netscape cookies.txt file and select it in Settings."
-                        )
-                    } else {
-                        format!(
-                            "{original_error}\n\nAuthenticated retry using {source_name} also failed: {cookie_error}."
-                        )
-                    }
-                })
+                .map_err(|cookie_error| cookie_failure(original_error, &source_name, &cookie_error))
         }
     }
 }
@@ -477,7 +472,7 @@ async fn run_download_attempt(
         return Err(if errors.is_empty() {
             "The MP3 download did not complete.".into()
         } else {
-            errors.join("\n")
+            shorten_limited(errors.join("\n"))
         });
     }
     let _ = app.emit(
@@ -496,8 +491,57 @@ async fn run_json(
     args: Vec<String>,
     cookie_source: Option<&CookieSource>,
 ) -> Result<Value, String> {
-    let text = run_with_cookie_fallback(app, args, cookie_source).await?;
-    serde_json::from_str(&text).map_err(|error| format!("Could not read YouTube data: {error}"))
+    parse_json(&run_with_cookie_fallback(app, args, cookie_source).await?)
+}
+
+fn parse_json(text: &str) -> Result<Value, String> {
+    serde_json::from_str(text).map_err(|error| format!("Could not read YouTube data: {error}"))
+}
+
+const LIMITED: &str = "YouTube is limiting requests from your connection right now. \
+                       Try again later, or play a downloaded song.";
+
+/// YouTube's "you're not a bot" check or too many requests: a passing problem
+/// with the connection, not with the video.
+pub fn is_limited(error: &str) -> bool {
+    let error = error.to_lowercase();
+    error.contains("not a bot") || error.contains("error 429") || error == LIMITED.to_lowercase()
+}
+
+/// When YouTube last turned a request away.
+static LIMITED_AT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+fn limited_recently() -> bool {
+    LIMITED_AT
+        .lock()
+        .is_ok_and(|at| at.is_some_and(|at| at.elapsed().as_secs() < 10 * 60))
+}
+
+/// The message for a failed request that was tried again with cookies.
+fn cookie_failure(original: String, source: &str, cookie_error: &str) -> String {
+    if is_limited(&original) {
+        // The details of the second try only bury what matters.
+        log::info!("The retry using {source} failed too: {cookie_error}");
+        original
+    } else if cookie_error.to_lowercase().contains("dpapi") {
+        format!(
+            "{original}\n\n{source} cookies could not be decrypted by Windows DPAPI. Export YouTube cookies as a Netscape cookies.txt file and select it in Settings."
+        )
+    } else {
+        format!("{original}\n\nAuthenticated retry using {source} also failed: {cookie_error}.")
+    }
+}
+
+/// Swaps yt-dlp's long "not a bot" text for a short one.
+fn shorten_limited(error: String) -> String {
+    if !is_limited(&error) {
+        return error;
+    }
+    if let Ok(mut at) = LIMITED_AT.lock() {
+        *at = Some(std::time::Instant::now());
+    }
+    log::warn!("YouTube turned a request away: {}", error.lines().last().unwrap_or_default());
+    LIMITED.into()
 }
 
 async fn run_with_cookie_fallback(
@@ -507,34 +551,32 @@ async fn run_with_cookie_fallback(
 ) -> Result<String, String> {
     match run(app, args.clone()).await {
         Ok(output) => Ok(output),
-        Err(original_error) => {
-            let Some(cookie_source) = cookie_source else {
-                return Err(original_error);
-            };
-            let (mut authenticated_args, source_name) = match cookie_source {
-                CookieSource::Browser(browser) => (
-                    vec!["--cookies-from-browser".to_string(), browser.clone()],
-                    browser.clone(),
-                ),
-                CookieSource::File(path) => (
-                    vec!["--cookies".to_string(), path.clone()],
-                    "cookies.txt".to_string(),
-                ),
-            };
-            authenticated_args.extend(args);
-            run(app, authenticated_args).await.map_err(|cookie_error| {
-                if cookie_error.to_lowercase().contains("dpapi") {
-                    format!(
-                        "{original_error}\n\n{source_name} cookies could not be decrypted by Windows DPAPI. Export YouTube cookies as a Netscape cookies.txt file and select it in Settings."
-                    )
-                } else {
-                    format!(
-                        "{original_error}\n\nAuthenticated retry using {source_name} also failed: {cookie_error}."
-                    )
-                }
-            })
-        }
+        Err(error) => retry_with_cookies(app, args, cookie_source, error).await,
     }
+}
+
+/// Runs a request that failed with `original_error` again, signed in.
+async fn retry_with_cookies(
+    app: &AppHandle,
+    args: Vec<String>,
+    cookie_source: Option<&CookieSource>,
+    original_error: String,
+) -> Result<String, String> {
+    let Some(cookie_source) = cookie_source else {
+        return Err(original_error);
+    };
+    let (mut authenticated_args, source_name) = match cookie_source {
+        CookieSource::Browser(browser) => {
+            (vec!["--cookies-from-browser".to_string(), browser.clone()], browser.clone())
+        }
+        CookieSource::File(path) => {
+            (vec!["--cookies".to_string(), path.clone()], "cookies.txt".to_string())
+        }
+    };
+    authenticated_args.extend(args);
+    run(app, authenticated_args)
+        .await
+        .map_err(|cookie_error| cookie_failure(original_error, &source_name, &cookie_error))
 }
 
 async fn run(app: &AppHandle, args: Vec<String>) -> Result<String, String> {
@@ -560,7 +602,7 @@ async fn run(app: &AppHandle, args: Vec<String>) -> Result<String, String> {
         return Err(if stderr.is_empty() {
             "YouTube could not provide this track.".into()
         } else {
-            stderr
+            shorten_limited(stderr)
         });
     }
     String::from_utf8(output.stdout).map_err(|error| error.to_string())
@@ -671,6 +713,19 @@ mod tests {
         assert!(validate_youtube_url("https://youtu.be/dQw4w9WgXcQ").is_ok());
         assert!(validate_youtube_url("https://music.youtube.com/watch?v=dQw4w9WgXcQ").is_ok());
         assert!(validate_youtube_url("https://example.com/watch?v=dQw4w9WgXcQ").is_err());
+    }
+
+    #[test]
+    fn explains_when_youtube_limits_the_connection() {
+        let long = "ERROR: [youtube] N7i2pbw1OQM: Sign in to confirm you\u{fffd}re not a bot. Use --cookies";
+        assert!(is_limited(long));
+        assert!(is_limited("HTTP Error 429: Too Many Requests"));
+        assert!(!is_limited("This video is not available"));
+        let short = shorten_limited(long.into());
+        assert_eq!(short, LIMITED);
+        assert!(is_limited(&short) && limited_recently());
+        assert_eq!(cookie_failure(short, "brave", "Could not copy Chrome cookie database"), LIMITED);
+        assert!(cookie_failure("Private video".into(), "brave", "no").contains("brave also failed"));
     }
 
     #[test]

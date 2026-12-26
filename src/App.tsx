@@ -100,7 +100,10 @@ function App() {
   )
   const chapters = useChapters(player, listener.active)
   const chapterIndex = chapterAt(chapters, player.currentTime)
-  const discord = useDiscord(player, chapters, setNotice)
+  const discord = useDiscord(player, chapters, setNotice, () => {
+    // In someone else's room, pausing would pause it for everyone.
+    if (!listener.active && audio.status === 'playing') audio.toggle()
+  })
   const room = useRoomHost(player, setNotice)
   // Opening your own room ends listening to someone else's.
   const leaveListening = listener.leave
@@ -1995,7 +1998,7 @@ function App() {
                 }}
                 title={`The Discord bot is playing in ${discord.status.voice.channelName} (${discord.status.voice.serverName})`}
               >
-                🔊 <span>{discord.status.voice.channelName}</span>
+                {discord.status.tabTitle ? '🌐' : '🔊'} <span>{discord.status.voice.channelName}</span>
               </button>
             )}
             <div className="volume">

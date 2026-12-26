@@ -15,6 +15,8 @@ export type PlaybackStatus = 'idle' | 'loading' | 'playing' | 'paused'
 export type RepeatMode = 'off' | 'all' | 'one'
 
 const STREAM_TTL_MS = 25 * 60 * 1000
+/** YouTube's own player is a stand-in; look for a real stream again sooner. */
+const EMBED_TTL_MS = 10 * 60 * 1000
 const PRELOAD_REMAINING_SECONDS = 28
 // A manual skip this close to the end counts as a finished listen, not a skip.
 const COMPLETED_FRACTION = 0.9
@@ -217,7 +219,8 @@ export function useAudioPlayer() {
 
   const getCachedStream = useCallback((songId: string) => {
     const cached = streamCache.current.get(songId)
-    if (!cached || Date.now() - cached.at > STREAM_TTL_MS) {
+    const lifetime = cached?.info.playbackMode === 'youtube' ? EMBED_TTL_MS : STREAM_TTL_MS
+    if (!cached || Date.now() - cached.at > lifetime) {
       streamCache.current.delete(songId)
       return null
     }

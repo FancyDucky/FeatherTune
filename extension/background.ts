@@ -4,7 +4,14 @@
  * can't use WebRTC, and they're stopped when idle.
  */
 import { newRoomId } from '../src/room/protocol'
-import { STATUS_OFF, type Message, type RoomSettings, type RoomStatus } from './messages'
+import {
+  DISCORD_OFF,
+  STATUS_OFF,
+  type DiscordTab,
+  type Message,
+  type RoomSettings,
+  type RoomStatus,
+} from './messages'
 
 const OFFSCREEN = 'offscreen.html'
 
@@ -34,6 +41,28 @@ function setStatus(change: Partial<RoomStatus>) {
   return result
 }
 
+async function discordTab(): Promise<DiscordTab> {
+  return { ...DISCORD_OFF, ...(await chrome.storage.session.get('discord')).discord }
+}
+
+function setDiscordTab(change: Partial<DiscordTab>) {
+  const result = changing.then(async () => {
+    await chrome.storage.session.set({ discord: { ...(await discordTab()), ...change } })
+  })
+  changing = result.catch(() => undefined)
+  return result
+}
+
+/** Whether a tab should report what it plays: for the room, Discord, or both. */
+async function isUsed(tabId: number | undefined) {
+  const [room, discord] = [await status(), await discordTab()]
+  return (
+    tabId !== undefined &&
+    ((room.phase !== 'off' && room.tabId === tabId) ||
+      (discord.phase !== 'off' && discord.tabId === tabId))
+  )
+}
+
 async function hasOffscreen() {
   return (await chrome.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'] })).length > 0
 }
@@ -56,12 +85,18 @@ async function tellTab(tabId: number | null, message: Message) {
   await chrome.tabs.sendMessage(tabId, message).catch(() => undefined)
 }
 
+/** Tells a tab whether it's (still) used, after the status has changed. */
+async function refreshTab(tabId: number | null) {
+  if (tabId !== null) await tellTab(tabId, { type: 'shared', shared: await isUsed(tabId) })
+}
+
 async function openOffscreen() {
   if (await hasOffscreen()) return
   await chrome.offscreen.createDocument({
     url: OFFSCREEN,
-    reasons: ['WEB_RTC'],
-    justification: 'Holds the peer-to-peer connections of the listen-together room.',
+    reasons: ['WEB_RTC', 'USER_MEDIA'],
+    justification:
+      "Holds the listen-together room's peer-to-peer connections, and passes a tab's sound to FeatherTune.",
   })
 }
 
@@ -76,18 +111,15 @@ async function join(roomId: string, name: string) {
 async function share(tabId: number) {
   if ((await status()).phase === 'joined') await stop()
   const previous = await status()
-  if (previous.tabId !== null && previous.tabId !== tabId) {
-    await tellTab(previous.tabId, { type: 'shared', shared: false })
-  }
   await setStatus({ ...STATUS_OFF, phase: 'starting', tabId })
+  if (previous.tabId !== tabId) await refreshTab(previous.tabId)
   await openOffscreen()
   await toOffscreen({ type: 'offscreen-start', settings: await settings(), tabId })
-  await tellTab(tabId, { type: 'shared', shared: true })
+  await refreshTab(tabId)
 }
 
 async function stop() {
   const current = await status()
-  await tellTab(current.tabId, { type: 'shared', shared: false })
   if (await hasOffscreen()) {
     // Say goodbye first, so the host sees us go right away.
     if (current.phase === 'joined') {
@@ -95,9 +127,34 @@ async function stop() {
         .sendMessage({ type: 'offscreen-leave' } satisfies Message)
         .catch(() => undefined)
     }
-    await chrome.offscreen.closeDocument()
+    // It also carries the tab playing in Discord, if there is one.
+    if ((await discordTab()).phase === 'off') await chrome.offscreen.closeDocument()
+    else await toOffscreen({ type: 'offscreen-stop' })
   }
   await setStatus(STATUS_OFF)
+  await refreshTab(current.tabId)
+}
+
+/** Plays a tab's sound through FeatherTune's Discord bot. */
+async function playInDiscord(tabId: number) {
+  await stopInDiscord()
+  const tab = await chrome.tabs.get(tabId)
+  const title = (tab.title ?? '').replace(/^\(\d+\)\s*/, '').replace(/ - YouTube( Music)?$/, '')
+  await setDiscordTab({ ...DISCORD_OFF, phase: 'starting', tabId, title: title || 'Browser tab' })
+  await openOffscreen()
+  const streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: tabId })
+  await toOffscreen({ type: 'offscreen-tab-start', tabId, streamId, title: title || 'Browser tab' })
+  await refreshTab(tabId)
+}
+
+async function stopInDiscord(problem: string | null = null) {
+  const current = await discordTab()
+  if (current.phase !== 'off' && (await hasOffscreen())) {
+    if ((await status()).phase === 'off') await chrome.offscreen.closeDocument()
+    else await toOffscreen({ type: 'offscreen-tab-stop' })
+  }
+  await setDiscordTab({ ...DISCORD_OFF, problem })
+  await refreshTab(current.tabId)
 }
 
 async function changeSettings(change: Extract<Message, { type: 'change-settings' }>) {
@@ -135,13 +192,26 @@ chrome.runtime.onMessage.addListener((message: Message, sender, respond) => {
     case 'stop-sharing':
       void stop().then(() => respond({ ok: true }))
       return true
+    case 'play-in-discord':
+      playInDiscord(message.tabId).then(
+        () => respond({ ok: true }),
+        (error: Error) => void stopInDiscord(error.message).then(() => respond({ ok: false })),
+      )
+      return true
+    case 'stop-in-discord':
+      void stopInDiscord().then(() => respond({ ok: true }))
+      return true
+    case 'discord-tab':
+      if (sender.tab) return
+      // It ended by itself, or never started.
+      if (message.status.phase === 'off') void stopInDiscord(message.status.problem ?? null)
+      else void setDiscordTab(message.status)
+      return
     case 'change-settings':
       void changeSettings(message).then(() => respond({ ok: true }))
       return true
     case 'am-i-shared':
-      void status().then((current) =>
-        respond({ shared: current.phase !== 'off' && current.tabId === sender.tab?.id }),
-      )
+      void isUsed(sender.tab?.id).then((shared) => respond({ shared }))
       return true
     case 'status':
       // Only the offscreen document (an extension page, not a tab) reports.
@@ -149,16 +219,21 @@ chrome.runtime.onMessage.addListener((message: Message, sender, respond) => {
       return
     case 'to-tab': {
       if (sender.tab) return
-      const { type: _type, ...command } = message
-      void status().then((current) => tellTab(current.tabId, { type: 'command', ...command }))
+      const { type: _type, tabId, ...command } = message
+      void status().then((current) =>
+        tellTab(tabId ?? current.tabId, { type: 'command', ...command }),
+      )
       return
     }
   }
 })
 
-// Closing the shared tab ends the room.
+// Closing the tab ends its room, and its sound in Discord.
 chrome.tabs.onRemoved.addListener((tabId) => {
   void status().then((current) => {
     if (current.tabId === tabId) void stop()
+  })
+  void discordTab().then((current) => {
+    if (current.tabId === tabId) void stopInDiscord()
   })
 })

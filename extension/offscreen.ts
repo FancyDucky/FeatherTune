@@ -5,12 +5,15 @@
  * While a tab is shared, what plays in it is the truth; guests' requests
  * become commands for the tab, and songs they add wait in a queue that plays
  * before YouTube's own autoplay.
+ *
+ * It also sends a tab's sound to FeatherTune for its Discord bot (tabAudio.ts).
  */
 import { hostRoom, type HostRequest, type HostedRoom } from '../src/room/host'
 import { cleanRoomSong, roomLink, type RoomState } from '../src/room/protocol'
 import { EMPTY_QUEUE, advance, applyQueueRequest, playingElsewhere, type RoomQueue } from '../src/room/queue'
 import { joinToQueue, type QueueGuest } from './guest'
-import type { Message, RoomSettings, RoomStatus, TabCommand } from './messages'
+import type { DiscordTab, Message, RoomSettings, RoomStatus, TabCommand } from './messages'
+import { sendTab, type TabSender } from './tabAudio'
 import { searchYouTube } from './youtubeSearch'
 
 const HEARTBEAT_MS = 5_000
@@ -27,6 +30,9 @@ let lastSent: { position: number; at: number; playing: boolean } | null = null
 let listeners: string[] = []
 /** A video we told the tab to open; until it has, reports about others are stale. */
 let opening: { id: string; until: number } | null = null
+
+/** The tab playing in Discord; `sender` is null while it connects. */
+let discord: { tabId: number; sender: TabSender | null } | null = null
 
 const report = (status: Partial<RoomStatus>) =>
   void chrome.runtime.sendMessage({ type: 'status', status } satisfies Message).catch(() => undefined)
@@ -124,6 +130,37 @@ function start(next: RoomSettings) {
   broadcast()
 }
 
+const reportDiscord = (status: Partial<DiscordTab>) =>
+  void chrome.runtime
+    .sendMessage({ type: 'discord-tab', status } satisfies Message)
+    .catch(() => undefined)
+
+function startDiscord(source: number, streamId: string, title: string) {
+  discord?.sender?.stop()
+  const mine: typeof discord = { tabId: source, sender: null }
+  discord = mine
+  const ended = (problem: string) => {
+    if (discord !== mine) return
+    discord = null
+    reportDiscord({ phase: 'off', problem: problem || null })
+  }
+  sendTab(streamId, title, {
+    live: () => reportDiscord({ phase: 'live' }),
+    command: (command) =>
+      void chrome.runtime
+        .sendMessage({ type: 'to-tab', tabId: source, ...command } satisfies Message)
+        .catch(() => undefined),
+    ended,
+  }).then(
+    (sender) => {
+      // Stopped while it was still connecting.
+      if (discord !== mine) sender.stop()
+      else mine.sender = sender
+    },
+    (error: Error) => ended(error.message || "This tab's sound couldn't be captured."),
+  )
+}
+
 chrome.runtime.onMessage.addListener((message: Message, sender, respond) => {
   switch (message?.type) {
     case 'offscreen-join':
@@ -139,6 +176,23 @@ chrome.runtime.onMessage.addListener((message: Message, sender, respond) => {
       if (!guest || !sender.url?.startsWith(chrome.runtime.getURL(''))) return
       guest.add(message.videos).then(respond, () => respond(0))
       return true
+    case 'offscreen-stop':
+      void Promise.allSettled([room?.leave(), guest?.leave()]).then(() => respond(true))
+      room = null
+      guest = null
+      settings = null
+      tabId = null
+      queue = EMPTY_QUEUE
+      return true
+    case 'offscreen-tab-start':
+      startDiscord(message.tabId, message.streamId, message.title)
+      respond(true)
+      return
+    case 'offscreen-tab-stop':
+      discord?.sender?.stop()
+      discord = null
+      respond(true)
+      return
     case 'offscreen-start':
       tabId = message.tabId
       queue = EMPTY_QUEUE
@@ -150,6 +204,10 @@ chrome.runtime.onMessage.addListener((message: Message, sender, respond) => {
       respond(true)
       return
     case 'tab-state': {
+      if (discord?.sender && sender.tab?.id === discord.tabId) {
+        discord.sender.update(message)
+        if (message.song) reportDiscord({ title: message.song.title })
+      }
       if (sender.tab?.id !== tabId) return
       if (opening) {
         if (message.song?.id !== opening.id && Date.now() < opening.until) return

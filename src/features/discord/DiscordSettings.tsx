@@ -195,6 +195,22 @@ export function DiscordSettings({ discord }: { discord: DiscordController }) {
             </div>
           )}
 
+          {online && status.tabTitle && (
+            <div className="discord-voice playing">
+              <div>
+                <strong>🌐 {status.tabTitle}</strong>
+                <small>Playing from your browser, instead of FeatherTune's queue</small>
+              </div>
+              <button
+                className="secondary-button"
+                onClick={() => void act(api.discordEndTab)}
+                disabled={busy}
+              >
+                Stop
+              </button>
+            </div>
+          )}
+
           {online && !status.voice && status.servers.length > 0 && (
             <div className="discord-channels">
               <small>

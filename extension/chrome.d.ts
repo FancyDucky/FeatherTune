@@ -43,6 +43,9 @@ declare namespace chrome {
   namespace windows {
     function update(windowId: number, properties: { focused?: boolean }): Promise<unknown>
   }
+  namespace tabCapture {
+    function getMediaStreamId(options: { targetTabId: number }): Promise<string>
+  }
   namespace offscreen {
     function createDocument(options: {
       url: string

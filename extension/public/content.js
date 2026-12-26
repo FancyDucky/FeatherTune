@@ -105,6 +105,17 @@
           media.currentTime = media.duration
         }
         break
+      case 'previous':
+        // YouTube only has a previous button in playlists; otherwise start over.
+        if (media && media.currentTime > 5) media.currentTime = 0
+        else if (
+          !click('.ytp-prev-button[aria-disabled="false"]') &&
+          !click('ytmusic-player-bar .previous-button') &&
+          media
+        ) {
+          media.currentTime = 0
+        }
+        break
       case 'load':
         if (/^[\w-]{11}$/.test(message.videoId) && message.videoId !== videoId()) {
           location.assign(`/watch?v=${message.videoId}`)

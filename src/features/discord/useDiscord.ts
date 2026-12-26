@@ -21,7 +21,11 @@ export function useDiscord(
   player: Player,
   chapters: Chapter[],
   onNotice: (message: string) => void,
+  /** Pauses FeatherTune's own music, for when a browser tab takes over the bot. */
+  pause: () => void,
 ) {
+  const pauseRef = useRef(pause)
+  pauseRef.current = pause
   const [status, setStatus] = useState<DiscordStatus | null>(null)
   const [muteLocal, setMuteLocalState] = useState(true)
   const [volume, setVolumeState] = useState(0.5)
@@ -63,12 +67,16 @@ export function useDiscord(
     const noticeEvent = listen<string>('discord-notice', (event) => {
       noticeRef.current(event.payload)
     })
+    const tabEvent = listen<string>('discord-tab', (event) => {
+      pauseRef.current()
+      noticeRef.current(`Playing "${event.payload}" from your browser in Discord.`)
+    })
     const requestEvent = listen<DiscordRequest>('discord-request', (event) => {
       applyRemoteRequest(playerRef.current, event.payload, noticeRef.current)
     })
     return () => {
       if (timer !== null) window.clearTimeout(timer)
-      for (const pending of [statusEvent, noticeEvent, requestEvent]) {
+      for (const pending of [statusEvent, noticeEvent, tabEvent, requestEvent]) {
         void pending.then((unlisten) => unlisten())
       }
     }

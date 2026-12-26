@@ -104,6 +104,7 @@ export const api = {
   discordForget: () => invoke<DiscordStatus>('discord_forget'),
   discordJoin: (serverId: string, channelId: string) =>
     invoke<DiscordStatus>('discord_join', { serverId, channelId }),
+  discordEndTab: () => invoke<DiscordStatus>('discord_end_tab'),
   discordLeave: () => invoke<DiscordStatus>('discord_leave'),
   discordSync: (snapshot: DiscordSnapshot) =>
     invoke<void>('discord_sync', { snapshot }),

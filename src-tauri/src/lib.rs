@@ -5,6 +5,7 @@ mod importer;
 mod models;
 mod recommend;
 mod relay;
+mod tab_audio;
 mod voice_stream;
 mod youtube;
 mod youtube_account;
@@ -99,7 +100,9 @@ async fn resolve_stream(
             database.save_chapters(&video_id, &stream.chapters)?;
             Ok(stream)
         }
-        Err(error) if youtube::supports_official_player_fallback(&error) => {
+        Err(error)
+            if youtube::supports_official_player_fallback(&error) || youtube::is_limited(&error) =>
+        {
             let fallback_song = song
                 .or_else(|| database.get_song(&video_id).ok().flatten())
                 .unwrap_or_else(|| Song {
@@ -784,6 +787,7 @@ pub fn run() {
             });
             app.manage(discord::Discord::default());
             discord::resume_on_launch(app.handle());
+            discord::listen_for_tabs(app.handle());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -831,6 +835,7 @@ pub fn run() {
             discord::discord_forget,
             discord::discord_join,
             discord::discord_leave,
+            discord::discord_end_tab,
             discord::discord_sync,
             discord::discord_set_volume,
             discord::discord_set_room,

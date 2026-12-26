@@ -31,6 +31,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use url::Url;
 
 use crate::models::{Chapter, Song};
+use crate::tab_audio::{self, Tab, TabState, ToTab};
 use crate::voice_stream::{self, Opened};
 use crate::youtube;
 
@@ -199,6 +200,8 @@ pub struct Discord {
     voice: StdMutex<Option<(GuildId, ChannelId)>>,
     snapshot: StdMutex<Option<(PlayerSnapshot, Instant)>>,
     streams: StdMutex<HashMap<String, (String, Instant)>>,
+    /// A browser tab whose sound the bot plays instead of FeatherTune's music.
+    tab: StdMutex<Option<(Tab, TabState)>>,
     /// The song the bot last couldn't open: its ID, when it may be tried
     /// again, and how many tries have failed.
     blocked: StdMutex<Option<(String, Instant, u32)>>,
@@ -221,6 +224,7 @@ impl Default for Discord {
             voice: StdMutex::default(),
             snapshot: StdMutex::default(),
             streams: StdMutex::default(),
+            tab: StdMutex::default(),
             blocked: StdMutex::default(),
             volume: StdMutex::new(0.5),
             panel: tokio::sync::Mutex::default(),
@@ -276,6 +280,10 @@ impl Discord {
         let until = Instant::now() + retry_delay(error, failures);
         *blocked = Some((song_id.to_string(), until, failures));
         failures == 1
+    }
+
+    fn tab(&self) -> Option<(Tab, TabState)> {
+        self.tab.lock().ok().and_then(|tab| tab.clone())
     }
 
     fn unblock(&self) {
@@ -361,6 +369,8 @@ pub struct DiscordStatus {
     servers: Vec<ServerInfo>,
     voice: Option<VoiceInfo>,
     volume: f32,
+    /// What a browser tab is playing through the bot, if one is.
+    tab_title: Option<String>,
 }
 
 /// The permissions the bot asks for when it is added to a server.
@@ -469,6 +479,7 @@ fn status_of(app: &AppHandle, session: Option<&Session>) -> DiscordStatus {
         servers,
         voice,
         volume: discord.volume(),
+        tab_title: discord.tab().map(|(_, state)| state.title),
     }
 }
 
@@ -596,6 +607,7 @@ async fn stop_session(app: &AppHandle) {
         connection.message = None;
     });
     let session = discord.session.lock().await.take();
+    end_tab(app, "The bot disconnected from Discord.");
     {
         let mut mirror = discord.mirror.lock().await;
         if let Some(playing) = mirror.track.take() {
@@ -657,6 +669,7 @@ async fn join(app: &AppHandle, guild: GuildId, channel: ChannelId) -> Result<(),
 
 async fn leave(app: &AppHandle) {
     let discord = app.state::<Discord>();
+    end_tab(app, "The bot left the voice channel.");
     {
         let mut mirror = discord.mirror.lock().await;
         if let Some(playing) = mirror.track.take() {
@@ -668,6 +681,93 @@ async fn leave(app: &AppHandle) {
     }
     discord.set_voice(None);
     notify_status(app);
+}
+
+// ---------------------------------------------------------------------------
+// A browser tab's sound, sent by the FeatherTune Rooms extension
+
+#[derive(Clone)]
+struct Tabs(AppHandle);
+
+impl tab_audio::Listener for Tabs {
+    fn started(&self, tab: Tab, state: TabState) -> Result<String, String> {
+        let app = &self.0;
+        let discord = app.state::<Discord>();
+        if discord.voice().is_none() {
+            return Err("The bot isn't in a voice channel. In FeatherTune, open Settings → Discord and press Join first.".into());
+        }
+        log::info!("Discord: playing a browser tab: “{}”", state.title);
+        let _ = app.emit("discord-tab", &state.title);
+        if let Ok(mut current) = discord.tab.lock() {
+            if let Some((old, _)) = current.replace((tab, state)) {
+                old.send(ToTab::End("Another tab took over.".into()));
+            }
+        }
+        update_soon(app);
+        Ok("Discord".into())
+    }
+
+    fn changed(&self, id: u64, state: TabState) {
+        let discord = self.0.state::<Discord>();
+        if let Ok(mut current) = discord.tab.lock() {
+            match current.as_mut() {
+                Some((tab, old)) if tab.id == id && *old != state => *old = state,
+                _ => return,
+            }
+        }
+        update_soon(&self.0);
+    }
+
+    fn ended(&self, id: u64) {
+        let discord = self.0.state::<Discord>();
+        if let Ok(mut current) = discord.tab.lock() {
+            if current.as_ref().is_none_or(|(tab, _)| tab.id != id) {
+                return;
+            }
+            *current = None;
+        }
+        log::info!("Discord: the browser tab ended");
+        update_soon(&self.0);
+    }
+}
+
+/// Makes the bot, its panel and the settings page match a change of tab.
+fn update_soon(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        apply(&app).await;
+        refresh_panel(&app).await;
+        notify_status(&app);
+    });
+}
+
+/// Lets go of the browser tab, telling its extension why.
+fn end_tab(app: &AppHandle, reason: &str) {
+    let tab = app.state::<Discord>().tab.lock().ok().and_then(|mut tab| tab.take());
+    if let Some((tab, _)) = tab {
+        tab.send(ToTab::End(reason.into()));
+        update_soon(app);
+    }
+}
+
+/// Waits for the extension's "Play this tab in Discord".
+pub fn listen_for_tabs(app: &AppHandle) {
+    if std::env::var_os("FEATHERTUNE_NO_DISCORD").is_some() {
+        return;
+    }
+    let tabs = Tabs(app.clone());
+    tauri::async_runtime::spawn(async move {
+        match tokio::net::TcpListener::bind(("127.0.0.1", tab_audio::PORT)).await {
+            Ok(listener) => tab_audio::serve(listener, tabs).await,
+            Err(error) => log::warn!("Browser tabs can't be played in Discord: {error}"),
+        }
+    });
+}
+
+#[tauri::command]
+pub async fn discord_end_tab(app: AppHandle) -> Result<DiscordStatus, String> {
+    end_tab(&app, "Stopped from FeatherTune.");
+    Ok(discord_status(app).await)
 }
 
 fn http_client() -> &'static reqwest012::Client {
@@ -700,7 +800,8 @@ async fn open_song(app: &AppHandle, song: &Song, target: impl Fn() -> f64) -> Re
         if youtube::supports_official_player_fallback(&error) {
             format!(
                 "“{}” can't be played in Discord: YouTube only offers it in its own player, \
-                 which the bot can't use. If it's unavailable there too, try another upload.",
+                 which the bot can't use. If it's unavailable there too, try another upload; if \
+                 it plays in your browser, use “Play this tab in Discord” in the extension.",
                 song.title
             )
         } else {
@@ -754,6 +855,25 @@ async fn apply(app: &AppHandle) {
             log::warn!("Discord: no voice connection for the server");
             return;
         };
+        if let Some((tab, _)) = discord.tab() {
+            // A browser tab plays instead of FeatherTune's own music.
+            let key = format!("tab:{}", tab.id);
+            if let Some(playing) = &mirror.track {
+                if playing.song_id == key && playing.handle.get_info().await.is_ok() {
+                    return;
+                }
+                let _ = playing.handle.stop();
+            }
+            let track = Track::new(tab.sound.input()).volume(discord.volume());
+            let handle = call.lock().await.play_only(track);
+            mirror.track = Some(Playing { song_id: key, handle, starts_at: 0.0 });
+            return;
+        }
+        if mirror.track.as_ref().is_some_and(|playing| playing.song_id.starts_with("tab:")) {
+            if let Some(playing) = mirror.track.take() {
+                let _ = playing.handle.stop();
+            }
+        }
         let Some((snapshot, received)) = discord.snapshot() else {
             log::info!("Discord: in voice, but FeatherTune hasn't reported a song yet");
             return;
@@ -829,6 +949,10 @@ async fn apply(app: &AppHandle) {
             if attempts > 5 {
                 return;
             }
+            continue;
+        }
+        // Or a browser tab took over meanwhile.
+        if discord.tab().is_some() {
             continue;
         }
         let (snapshot, _) = current.expect("checked above");
@@ -969,6 +1093,8 @@ struct PanelView {
     upcoming: Vec<Song>,
     shuffle: bool,
     chapters: usize,
+    /// Playing a browser tab, which only has the basic controls.
+    tab: bool,
     footer: Option<String>,
     room_url: Option<String>,
 }
@@ -976,6 +1102,27 @@ struct PanelView {
 fn panel_view(discord: &Discord) -> PanelView {
     let footer = discord.last_action.lock().ok().and_then(|a| a.clone());
     let room_url = discord.room_url.lock().ok().and_then(|url| url.clone());
+    if let Some((_, state)) = discord.tab() {
+        let some = |text: String| (!text.is_empty()).then_some(text);
+        return PanelView {
+            song: Some(Song {
+                id: "tab".into(),
+                title: some(state.title).unwrap_or_else(|| "Browser tab".into()),
+                artist: state.artist,
+                thumbnail: some(state.thumbnail),
+                webpage_url: state.url,
+                ..Song::default()
+            }),
+            playing: state.playing,
+            duration: 0.0,
+            upcoming: Vec::new(),
+            shuffle: false,
+            chapters: 0,
+            tab: true,
+            footer,
+            room_url: None,
+        };
+    }
     match discord.snapshot() {
         Some((snapshot, _)) => {
             // The song's own length; the page's is 0 until audio loads,
@@ -988,6 +1135,7 @@ fn panel_view(discord: &Discord) -> PanelView {
                 upcoming: snapshot.upcoming,
                 shuffle: snapshot.shuffle,
                 chapters: snapshot.chapters.len(),
+                tab: false,
                 footer,
                 room_url,
             }
@@ -999,6 +1147,7 @@ fn panel_view(discord: &Discord) -> PanelView {
             upcoming: Vec::new(),
             shuffle: false,
             chapters: 0,
+            tab: false,
             footer,
             room_url,
         },
@@ -1029,6 +1178,9 @@ fn length_line(view: &PanelView) -> String {
 }
 
 fn up_next_lines(view: &PanelView) -> String {
+    if view.tab {
+        return "Playing from a browser tab, so whatever it plays next. `stop` ends it.".into();
+    }
     if view.upcoming.is_empty() {
         return "Nothing queued. Type `play <song or YouTube link>` to add one.".into();
     }
@@ -1123,6 +1275,12 @@ fn panel_buttons(view: &PanelView, icons: &Icons) -> Vec<CreateActionRow> {
             button("ft:shuffle", "shuffle_off", '🔀')
         },
     ])];
+    if view.tab {
+        // A tab has nothing to shuffle.
+        if let Some(CreateActionRow::Buttons(buttons)) = rows.first_mut() {
+            buttons.pop();
+        }
+    }
     if view.chapters > 0 {
         rows.push(CreateActionRow::Buttons(vec![
             button("ft:chapter:previous", "chapter_previous", '⏪').label("Previous chapter"),
@@ -1392,6 +1550,10 @@ fn run_panel(app: AppHandle, generation: u64) {
             if app.state::<Discord>().connection().generation != generation {
                 return;
             }
+            let discord = app.state::<Discord>();
+            if discord.voice().is_none() && discord.tab().is_some() {
+                end_tab(&app, "The bot left the voice channel.");
+            }
             refresh_panel(&app).await;
         }
     });
@@ -1615,6 +1777,27 @@ impl Handler {
     /// Sends a request to FeatherTune; `position` is the new place in Up next
     /// for a move, counting from 0.
     fn request_at(&self, action: &'static str, songs: Vec<Song>, by: &str, position: Option<usize>) {
+        if let Some((tab, _)) = self.app.state::<Discord>().tab() {
+            let (command, what) = match action {
+                "pause" => ("pause", "paused"),
+                "resume" => ("play", "pressed play"),
+                "skip" => ("next", "skipped"),
+                "previous" => ("previous", "went back"),
+                "stop" => ("", "stopped the browser tab"),
+                // Queue changes would only surface once the tab is done.
+                _ => return,
+            };
+            if let Ok(mut last) = self.app.state::<Discord>().last_action.lock() {
+                *last = Some(format!("{} {what}", shorten(by, 40)));
+            }
+            if action == "stop" {
+                tab.send(ToTab::Command("pause"));
+                end_tab(&self.app, "Stopped from Discord.");
+            } else {
+                tab.send(ToTab::Command(command));
+            }
+            return;
+        }
         let title = songs.first().map(|s| shorten(&s.title, 60)).unwrap_or_default();
         let what = match action {
             "playNext" => format!("moved {title} to play next"),
@@ -1941,7 +2124,10 @@ impl EventHandler for Handler {
             "ft:skip" => self.request("skip", Vec::new(), &by),
             "ft:stop" => self.request("stop", Vec::new(), &by),
             "ft:toggle" => {
-                let playing = snapshot.is_some_and(|s| s.playing);
+                let playing = match discord.tab() {
+                    Some((_, state)) => state.playing,
+                    None => snapshot.is_some_and(|s| s.playing),
+                };
                 self.request(if playing { "pause" } else { "resume" }, Vec::new(), &by);
             }
             "ft:jump" => {
@@ -2043,6 +2229,21 @@ impl EventHandler for Handler {
         // The panel follows whoever is talking to the bot.
         discord.panel.lock().await.move_to(guild, msg.channel_id);
         let by = msg.author.display_name().to_string();
+        let works_with_tab = matches!(
+            command,
+            Command::Resume
+                | Command::Pause
+                | Command::Skip
+                | Command::Previous
+                | Command::Stop
+                | Command::NowPlaying
+                | Command::Leave
+                | Command::Help
+        );
+        if !works_with_tab && discord.tab().is_some() {
+            self.say(&ctx, msg.channel_id, "A browser tab is playing here right now, so only `pause`, `resume`, `skip`, `back` and `stop` work. `stop` ends it and brings the queue back.").await;
+            return;
+        }
         match command {
             Command::PlayLink(_) | Command::PlaySearch(_) => {
                 self.play(&ctx, &msg, guild, command).await

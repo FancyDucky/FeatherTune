@@ -1,6 +1,8 @@
 import { roomIdFromText, roomLink, youTubeIdsIn } from '../src/room/protocol'
 import {
+  DISCORD_OFF,
   STATUS_OFF,
+  type DiscordTab,
   type JoinedStatus,
   type Message,
   type OpenVideo,
@@ -230,16 +232,70 @@ function joinedView(joined: JoinedStatus | null, videos: VideoTab[]) {
   )
 }
 
+/** Playing a tab through FeatherTune's Discord bot, beside whatever the room does. */
+function discordSection(discord: DiscordTab, active?: chrome.tabs.Tab) {
+  const section = el('div', { className: 'join' }, el('strong', { textContent: 'Discord' }))
+  if (discord.problem) section.append(el('p', { className: 'problem', textContent: discord.problem }))
+  if (discord.phase !== 'off') {
+    section.append(
+      el(
+        'div',
+        { className: 'now' },
+        el('span', {
+          className: 'eyebrow',
+          textContent: discord.phase === 'live' ? 'Playing in Discord' : 'Connecting…',
+        }),
+        el('strong', { textContent: discord.title ?? 'Browser tab' }),
+        el('span', { textContent: "You'll hear it in the call, not from the tab." }),
+      ),
+      el('button', {
+        className: 'danger',
+        textContent: 'Stop playing in Discord',
+        onclick: () => void send({ type: 'stop-in-discord' }),
+      }),
+    )
+    return section
+  }
+  const tabId = isYouTube(active?.url) ? active?.id : undefined
+  if (tabId === undefined) return discord.problem ? section : null
+  section.append(
+    el('p', {
+      textContent:
+        "Sends this tab's sound to the bot in FeatherTune on this PC. The tab itself goes quiet. Good for songs the bot can't play.",
+    }),
+    el('button', {
+      textContent: 'Play this tab in Discord',
+      onclick: () => void send({ type: 'play-in-discord', tabId }),
+    }),
+  )
+  return section
+}
+
 async function render() {
   const status: RoomStatus = { ...STATUS_OFF, ...(await chrome.storage.session.get('status')).status }
   const settings = (await chrome.storage.local.get('settings')).settings as RoomSettings | undefined
+  const discord: DiscordTab = {
+    ...DISCORD_OFF,
+    ...(await chrome.storage.session.get('discord')).discord,
+  }
   const saved = (await chrome.storage.local.get('guest')).guest as Partial<GuestSettings> | undefined
   const [active] = await chrome.tabs.query({ active: true, currentWindow: true })
   const videos = status.phase === 'joined' ? await openVideos(active?.id) : []
   // Don't rebuild while someone is typing a room name.
   if (document.activeElement instanceof HTMLInputElement && document.activeElement.type === 'text') return
   app.replaceChildren()
+  roomView(status, settings, saved, active, videos)
+  const section = discordSection(discord, active)
+  if (section) app.append(section)
+}
 
+function roomView(
+  status: RoomStatus,
+  settings: RoomSettings | undefined,
+  saved: Partial<GuestSettings> | undefined,
+  active: chrome.tabs.Tab | undefined,
+  videos: VideoTab[],
+) {
   if (status.problem) app.append(el('p', { className: 'problem', textContent: status.problem }))
 
   if (status.phase === 'joined') {
