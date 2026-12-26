@@ -199,6 +199,9 @@ pub struct Discord {
     voice: StdMutex<Option<(GuildId, ChannelId)>>,
     snapshot: StdMutex<Option<(PlayerSnapshot, Instant)>>,
     streams: StdMutex<HashMap<String, (String, Instant)>>,
+    /// The song the bot last couldn't open: its ID, when it may be tried
+    /// again, and how many tries have failed.
+    blocked: StdMutex<Option<(String, Instant, u32)>>,
     volume: StdMutex<f32>,
     /// Held while the panel message is posted or edited, so changes go in order.
     panel: tokio::sync::Mutex<Panel>,
@@ -218,6 +221,7 @@ impl Default for Discord {
             voice: StdMutex::default(),
             snapshot: StdMutex::default(),
             streams: StdMutex::default(),
+            blocked: StdMutex::default(),
             volume: StdMutex::new(0.5),
             panel: tokio::sync::Mutex::default(),
             last_action: StdMutex::default(),
@@ -248,6 +252,35 @@ impl Discord {
     fn forget_stream(&self, song_id: &str) {
         if let Ok(mut streams) = self.streams.lock() {
             streams.remove(song_id);
+        }
+    }
+
+    /// Whether to leave a song that failed alone for now. The player reports in
+    /// every few seconds, and each report would otherwise ask YouTube again.
+    fn is_blocked(&self, song_id: &str) -> bool {
+        self.blocked.lock().is_ok_and(|blocked| {
+            blocked.as_ref().is_some_and(|(id, until, _)| id == song_id && Instant::now() < *until)
+        })
+    }
+
+    /// Notes that a song couldn't be opened. Returns true the first time, when
+    /// it's worth telling the user.
+    fn block(&self, song_id: &str, error: &str) -> bool {
+        let Ok(mut blocked) = self.blocked.lock() else {
+            return true;
+        };
+        let failures = match blocked.as_ref() {
+            Some((id, _, failures)) if id == song_id => failures + 1,
+            _ => 1,
+        };
+        let until = Instant::now() + retry_delay(error, failures);
+        *blocked = Some((song_id.to_string(), until, failures));
+        failures == 1
+    }
+
+    fn unblock(&self) {
+        if let Ok(mut blocked) = self.blocked.lock() {
+            *blocked = None;
         }
     }
 
@@ -651,9 +684,29 @@ fn http_client() -> &'static reqwest012::Client {
     })
 }
 
+/// How long to leave a song alone after its `failures`th failure in a row.
+fn retry_delay(error: &str, failures: u32) -> Duration {
+    const LONGEST: u64 = 10 * 60;
+    if youtube::supports_official_player_fallback(error) {
+        // Unavailable videos stay unavailable.
+        return Duration::from_secs(LONGEST);
+    }
+    Duration::from_secs((15 << failures.saturating_sub(1).min(6)).min(LONGEST))
+}
+
 /// Opens a song at the position `target` gives, in seconds.
 async fn open_song(app: &AppHandle, song: &Song, target: impl Fn() -> f64) -> Result<Opened, String> {
-    let failed = |error: String| format!("“{}” can't be played in Discord: {error}", song.title);
+    let failed = |error: String| {
+        if youtube::supports_official_player_fallback(&error) {
+            format!(
+                "“{}” can't be played in Discord: YouTube only offers it in its own player, \
+                 which the bot can't use. If it's unavailable there too, try another upload.",
+                song.title
+            )
+        } else {
+            format!("“{}” can't be played in Discord: {error}", song.title)
+        }
+    };
     if let Some(path) = song.local_path.as_deref() {
         if std::path::Path::new(path).is_file() {
             let input = FileInput::new(path.to_string()).into();
@@ -738,6 +791,9 @@ async fn apply(app: &AppHandle) {
                 let _ = playing.handle.stop();
             }
         }
+        if discord.is_blocked(&song.id) {
+            return;
+        }
         let began = Instant::now();
         // Asks afresh each time, so a skip made while it loads counts too.
         let target = || {
@@ -748,9 +804,16 @@ async fn apply(app: &AppHandle) {
             latest.position_now(received).max(0.0)
         };
         let opened = match open_song(app, &song, target).await {
-            Ok(opened) => opened,
+            Ok(opened) => {
+                discord.unblock();
+                opened
+            }
             Err(message) => {
-                notice(app, message);
+                if discord.block(&song.id, &message) {
+                    notice(app, message);
+                } else {
+                    log::warn!("Discord: still {message}");
+                }
                 return;
             }
         };
@@ -2375,6 +2438,25 @@ mod tests {
         let list = chapter_lines(&chapters, 5050.0);
         assert!(list.contains("\n51. `1:23:20` **"));
         assert!(list.chars().count() < 2000, "{}", list.chars().count());
+    }
+
+    #[test]
+    fn leaves_failed_songs_alone_for_a_while() {
+        let discord = Discord::default();
+        assert!(!discord.is_blocked("a"));
+        assert!(discord.block("a", "Sign in to confirm you're not a bot"));
+        assert!(discord.is_blocked("a"));
+        assert!(!discord.is_blocked("b"));
+        assert!(!discord.block("a", "Sign in to confirm you're not a bot"));
+        assert!(discord.block("b", "unavailable"));
+        discord.unblock();
+        assert!(!discord.is_blocked("b"));
+
+        assert_eq!(retry_delay("Too many requests", 1), Duration::from_secs(15));
+        assert_eq!(retry_delay("Too many requests", 3), Duration::from_secs(60));
+        assert_eq!(retry_delay("Too many requests", 99), Duration::from_secs(600));
+        // The message shown for unavailable videos still counts as one.
+        assert_eq!(retry_delay("If it's unavailable there too", 1), Duration::from_secs(600));
     }
 
     #[test]
