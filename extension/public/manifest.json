@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "FeatherTune Rooms",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "description": "Share what you play on YouTube in a FeatherTune listen-together room, join a room to add the videos you have open, or play a tab through FeatherTune's Discord bot.",
   "homepage_url": "https://github.com/FancyDucky/FeatherTune",
   "icons": {

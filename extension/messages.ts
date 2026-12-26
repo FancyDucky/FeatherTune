@@ -20,6 +20,8 @@ export interface TabState {
   song: RoomSong | null
   playing: boolean
   position: number
+  /** YouTube shows an error instead of the video. */
+  failed?: boolean
 }
 
 export interface TabEnded {
@@ -32,7 +34,6 @@ export type TabCommand =
   | { command: 'pause' }
   | { command: 'restart' }
   | { command: 'next' }
-  | { command: 'previous' }
   | { command: 'load'; videoId: string }
 
 export interface RoomSettings {
@@ -88,10 +89,18 @@ export interface DiscordTab {
   phase: 'off' | 'starting' | 'live'
   tabId: number | null
   title: string | null
+  /** Titles of the songs up next. */
+  upcoming: string[]
   problem: string | null
 }
 
-export const DISCORD_OFF: DiscordTab = { phase: 'off', tabId: null, title: null, problem: null }
+export const DISCORD_OFF: DiscordTab = {
+  phase: 'off',
+  tabId: null,
+  title: null,
+  upcoming: [],
+  problem: null,
+}
 
 export type Message =
   | TabState

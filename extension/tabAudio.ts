@@ -2,7 +2,9 @@
  * Sends a tab's sound to FeatherTune on this PC, whose Discord bot plays it
  * (see src-tauri/src/tab_audio.rs). While a tab is captured it's silent here.
  */
-import type { TabCommand, TabState } from './messages'
+import type { HostRequest } from '../src/room/host'
+import { cleanRoomSong, type RoomSong } from '../src/room/protocol'
+import type { RoomQueue } from '../src/room/queue'
 
 /** FeatherTune listens here; nothing leaves this PC. */
 const ADDRESS = 'ws://127.0.0.1:47823'
@@ -11,26 +13,48 @@ const SAMPLE_RATE = 48_000
 const MAX_UNSENT_BYTES = 200_000
 
 export interface TabSender {
-  /** Reports what the tab plays now. */
-  update(state: TabState): void
+  /** Reports what the tab plays now, and what's up next. */
+  update(queue: RoomQueue): void
   stop(): void
 }
 
 interface Events {
   live(): void
-  command(command: TabCommand): void
+  /** Someone in Discord asked for something. */
+  request(request: HostRequest): void
+  search(query: string): Promise<RoomSong[]>
   /** It stopped by itself; the reason is empty when there's nothing to explain. */
   ended(problem: string): void
 }
 
-function describe(title: string, state: TabState | null) {
+/** What FeatherTune may ask for; the bot sends nothing else. */
+const ACTIONS = new Set<HostRequest['action']>([
+  'play', 'playNext', 'jump', 'moveUp', 'moveDown', 'move', 'remove', 'clear',
+  'shuffleOn', 'shuffleOff', 'resume', 'pause', 'skip', 'previous',
+])
+/** What FeatherTune 0.10 calls them. */
+const OLD_COMMANDS: Record<string, HostRequest['action']> = {
+  play: 'resume',
+  pause: 'pause',
+  next: 'skip',
+  previous: 'previous',
+}
+/** Songs up next that Discord gets to see. */
+const SHOWN = 100
+
+function describe(title: string, queue: RoomQueue | null) {
+  const song = queue?.current
   return JSON.stringify({
     type: 'state',
-    title: state?.song?.title || title,
-    artist: state?.song?.artist ?? '',
-    url: state?.song ? `https://www.youtube.com/watch?v=${state.song.id}` : '',
-    thumbnail: state?.song?.thumbnail ?? '',
-    playing: state?.playing ?? true,
+    id: song?.id ?? '',
+    title: song?.title || title,
+    artist: song?.artist ?? '',
+    url: song ? `https://www.youtube.com/watch?v=${song.id}` : '',
+    thumbnail: song?.thumbnail ?? '',
+    playing: queue?.playing ?? true,
+    queue: true,
+    upcoming: queue?.upcoming.slice(0, SHOWN) ?? [],
+    shuffle: queue?.shuffle ?? false,
   })
 }
 
@@ -76,8 +100,8 @@ export async function sendTab(streamId: string, title: string, events: Events): 
     open.close()
     if (problem !== null) events.ended(problem)
   }
-  const tell = (state: TabState | null) => {
-    const text = describe(title, state)
+  const tell = (queue: RoomQueue | null) => {
+    const text = describe(title, queue)
     if (text === lastSent || open.readyState !== WebSocket.OPEN) return
     lastSent = text
     open.send(text)
@@ -88,6 +112,11 @@ export async function sendTab(streamId: string, title: string, events: Events): 
       type: string
       problem?: string
       command?: string
+      action?: HostRequest['action']
+      songs?: unknown[]
+      position?: number | null
+      id?: number
+      query?: string
     }
     if (message.type === 'ready') {
       live = true
@@ -95,10 +124,26 @@ export async function sendTab(streamId: string, title: string, events: Events): 
     } else if (message.type === 'end') {
       finish(message.problem ?? '')
     } else if (message.type === 'command') {
-      const { command } = message
-      if (command === 'play' || command === 'pause' || command === 'next' || command === 'previous') {
-        events.command({ command })
+      const action = OLD_COMMANDS[message.command ?? '']
+      if (action) events.request({ action, song: null, by: 'Discord' })
+    } else if (message.type === 'request' && message.action && ACTIONS.has(message.action)) {
+      const { action } = message
+      const position = message.position ?? undefined
+      const songs = (message.songs ?? []).map(cleanRoomSong).filter((song) => song !== null)
+      // A playlist arrives as one request with many songs.
+      for (const song of songs.length ? songs : [null]) {
+        events.request({ action, song, position, by: 'Discord' })
       }
+    } else if (message.type === 'search') {
+      const { id, query } = message
+      void events
+        .search(query ?? '')
+        .catch(() => [])
+        .then((songs) => {
+          if (open.readyState === WebSocket.OPEN) {
+            open.send(JSON.stringify({ type: 'found', id, songs }))
+          }
+        })
     }
   }
   open.onclose = () => finish('FeatherTune closed the connection.')

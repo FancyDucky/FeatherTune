@@ -151,6 +151,7 @@
 
 .sidebar {
   display: flex;
+  min-height: 0;
   flex-direction: column;
   gap: 32px;
   grid-row: 1;
@@ -193,10 +194,22 @@
   font-size: 10px;
 }
 
+/* The name and note stay put; the menu scrolls when the window is short. */
+.brand,
+.privacy-note {
+  flex: none;
+}
+
 .sidebar nav {
   display: flex;
+  min-height: 0;
   flex-direction: column;
   gap: 4px;
+  overflow: hidden auto;
+}
+
+.sidebar nav button {
+  flex: none;
 }
 
 .sidebar nav button {
@@ -649,6 +662,19 @@ button:disabled {
   }
 }
 
+@container (max-width: 440px) {
+  .song-row {
+    padding-inline: 4px;
+    grid-template-columns: 42px minmax(70px, 1fr) 34px;
+    grid-auto-columns: 25px;
+    gap: 3px;
+  }
+
+  .song-row .icon-button {
+    width: 25px;
+  }
+}
+
 .song-row:hover,
 .song-row.active {
   background: var(--panel-raised);
@@ -919,7 +945,7 @@ button:disabled {
 .queue-items {
   flex: 1;
   min-height: 0;
-  overflow: auto;
+  overflow: hidden auto;
 }
 
 .queue-item {
@@ -1822,7 +1848,6 @@ input[type="range"] {
 
 .volume {
   display: grid;
-  width: 105px;
   grid-template-columns: 16px minmax(0, 1fr);
   align-items: center;
   gap: 5px;
@@ -1830,28 +1855,114 @@ input[type="range"] {
   font-size: 13px;
 }
 
-@media (max-width: 900px) {
-  .app-shell {
-    grid-template-columns: 160px minmax(0, 1fr);
-  }
+/* Less room, by a smaller window or larger text (see useWindowShape). */
+.app-shell[data-width="narrow"] {
+  grid-template-columns: 160px minmax(0, 1fr);
+}
 
-  .workspace {
-    grid-template-columns: minmax(0, 1fr) 0;
-  }
+.app-shell[data-width="narrow"] .sidebar nav button {
+  gap: 8px;
+  padding-inline: 8px;
+  white-space: nowrap;
+}
 
-  .workspace.queue-open {
-    grid-template-columns: minmax(0, 1fr) 190px;
-  }
+.app-shell[data-width="narrow"] .workspace.queue-open {
+  grid-template-columns: minmax(0, 1fr) 190px;
+}
 
-  .player-bar {
-    grid-template-columns: minmax(150px, 0.8fr) minmax(280px, 1.3fr) minmax(110px, 0.7fr);
-    gap: 10px;
-    padding-inline: 12px;
-  }
+.app-shell:not([data-width="wide"]) .player-bar {
+  grid-template-columns: minmax(150px, 0.8fr) minmax(280px, 1.3fr) minmax(110px, 0.7fr);
+  gap: 10px;
+  padding-inline: 12px;
+}
 
-  .volume {
-    width: 90px;
-  }
+.app-shell:not([data-width="wide"]) .content {
+  padding-inline: 18px;
+}
+
+.app-shell[data-short] .sidebar {
+  gap: 14px;
+  padding-block: 14px 10px;
+}
+
+.app-shell[data-short] .sidebar nav {
+  gap: 1px;
+}
+
+.app-shell[data-short] .sidebar nav button {
+  padding-block: 8px;
+}
+
+/* Very little room: the sidebar keeps only its icons, and the queue opens
+   over the page instead of squeezing it. */
+.app-shell[data-width="tiny"] {
+  grid-template-columns: 56px minmax(0, 1fr);
+}
+
+.app-shell[data-width="tiny"] .sidebar {
+  padding-inline: 6px;
+}
+
+.app-shell[data-width="tiny"] .brand {
+  justify-content: center;
+  padding: 0;
+}
+
+.app-shell[data-width="tiny"] .brand div,
+.app-shell[data-width="tiny"] .sidebar nav .label,
+.app-shell[data-width="tiny"] .privacy-note {
+  display: none;
+}
+
+.app-shell[data-width="tiny"] .sidebar nav button {
+  justify-content: center;
+  padding-inline: 0;
+}
+
+.app-shell[data-width="tiny"] .topbar {
+  gap: 8px;
+  padding-inline: 12px;
+}
+
+.app-shell[data-width="tiny"] .workspace,
+.app-shell[data-width="tiny"] .workspace.queue-open {
+  position: relative;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.app-shell[data-width="tiny"] .queue-panel {
+  position: absolute;
+  z-index: 5;
+  inset: 0 0 0 auto;
+  width: 240px;
+  background: var(--sidebar);
+  box-shadow: -12px 0 30px rgba(0, 0, 0, 0.4);
+}
+
+.app-shell[data-width="tiny"] .workspace:not(.queue-open) .queue-panel {
+  visibility: hidden;
+}
+
+.app-shell[data-width="tiny"] .player-bar {
+  grid-template-columns: minmax(120px, 0.8fr) minmax(0, 1.5fr) 98px;
+  gap: 8px;
+  padding-inline: 10px;
+}
+
+.app-shell[data-width="tiny"] .mini-cover {
+  display: none;
+}
+
+.app-shell[data-width="tiny"] .now-playing {
+  gap: 4px;
+}
+
+.app-shell[data-width="tiny"] .transport-buttons {
+  gap: 1px;
+}
+
+.app-shell[data-width="tiny"] .transport-buttons button:not(.primary-play) {
+  width: 26px;
 }
 
 .mute-button {
@@ -2585,6 +2696,12 @@ input[type="range"] {
   }
 }
 
+@container (max-width: 440px) {
+  .song-row.reorderable {
+    grid-template-columns: 14px 42px minmax(60px, 1fr) 34px;
+  }
+}
+
 /* Discord bot */
 .discord-setup ol {
   max-width: 610px;
@@ -2759,7 +2876,17 @@ input[type="range"] {
   font-size: 10px;
 }
 
+/* The bot's volume, in Discord's own colour so the two can't be mixed up. */
+.volume.discord-volume {
+  color: #8b95ff;
+}
+
+.volume.discord-volume input {
+  accent-color: #5865f2;
+}
+
 .volume-stack {
+  width: 105px;
   flex: none;
   display: flex;
   flex-direction: column;
@@ -2769,16 +2896,16 @@ input[type="range"] {
 
 .discord-chip {
   display: flex;
-  max-width: 105px;
+  max-width: 100%;
   justify-content: center;
   align-items: center;
   gap: 6px;
   height: 24px;
   padding: 0 9px;
-  border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+  border: 1px solid color-mix(in srgb, #5865f2 60%, transparent);
   border-radius: 999px;
-  color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  color: #aab1ff;
+  background: color-mix(in srgb, #5865f2 14%, transparent);
   font-size: 10px;
   white-space: nowrap;
 }
@@ -2789,7 +2916,7 @@ input[type="range"] {
 }
 
 .discord-chip:hover {
-  background: color-mix(in srgb, var(--accent) 15%, transparent);
+  background: color-mix(in srgb, #5865f2 26%, transparent);
 }
 
 /* Listen together */

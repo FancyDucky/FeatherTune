@@ -31,6 +31,24 @@ export function SpeakerIcon({ volume, muted }: { volume: number; muted: boolean 
   )
 }
 
+/** Discord's face, crossed out when the bot is muted. */
+export function DiscordIcon({ muted }: { muted: boolean }) {
+  return (
+    <svg {...base}>
+      <path
+        d="M8.5 6.2 9.3 5C7.4 5.3 5.9 5.9 5 6.4 3 9.5 2.3 12.7 2.5 16c1.7 1.4 3.4 2.1 5 2.500l1.2-2.100c2.2.6 4.4.6 6.6 0l1.2 2.100c1.6-.4 3.3-1.1 5-2.5.2-3.3-.5-6.5-2.5-9.6-.9-.5-2.4-1.1-4.3-1.400l.8 1.200c-2.3-.4-4.7-.4-7 0z"
+        fill="currentColor"
+        strokeWidth={1}
+      />
+      <g fill="var(--bar)" stroke="none">
+        <circle cx="9" cy="12.3" r="1.7" />
+        <circle cx="15" cy="12.3" r="1.7" />
+      </g>
+      {muted && <path d="M4 21 20 3" stroke="var(--danger)" strokeWidth={2.5} />}
+    </svg>
+  )
+}
+
 /** A thumbs-down, filled in when the song is disliked. */
 export function ThumbDownIcon({ filled = false }: { filled?: boolean }) {
   return (

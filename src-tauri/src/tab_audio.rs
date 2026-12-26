@@ -2,11 +2,12 @@
 //!
 //! The extension connects to a WebSocket on this PC only. It says what the tab
 //! plays and streams the tab's sound (48 kHz stereo, 16-bit); the Discord bot
-//! plays that, and passes play, pause, next and previous back to the tab.
+//! plays that, and passes what people ask for in Discord back to the tab. The
+//! extension keeps the tab's queue and does its YouTube searches.
 //! Web pages can't connect: browsers name the page in the Origin header, and
 //! only extensions are let in.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -17,10 +18,12 @@ use serde::Deserialize;
 use songbird::input::{Input, RawAdapter};
 use symphonia::core::io::MediaSource;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::{http, Message};
+
+use crate::models::Song;
 
 /// Where the extension looks for FeatherTune (see extension/tabAudio.ts).
 pub const PORT: u16 = 47_823;
@@ -129,11 +132,41 @@ impl MediaSource for SoundReader {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct TabState {
+    pub id: String,
     pub title: String,
     pub artist: String,
     pub url: String,
     pub thumbnail: String,
     pub playing: bool,
+    /// Whether this extension keeps a queue (0.12 and up); older ones only
+    /// know play, pause, next and previous.
+    pub queue: bool,
+    pub upcoming: Vec<Song>,
+    pub shuffle: bool,
+}
+
+/// Songs shown in Discord as up next, at most.
+const MAX_UPCOMING: usize = 100;
+
+fn clean_songs(songs: Vec<Song>) -> Vec<Song> {
+    let short = |text: String| text.chars().take(300).collect::<String>();
+    songs
+        .into_iter()
+        .filter(|song| {
+            song.id.len() == 11
+                && song.id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        })
+        .take(MAX_UPCOMING)
+        .map(|song| Song {
+            webpage_url: format!("https://www.youtube.com/watch?v={}", song.id),
+            title: short(song.title),
+            artist: short(song.artist),
+            duration: song.duration.filter(|d| d.is_finite() && *d > 0.0),
+            thumbnail: song.thumbnail.filter(|url| url.starts_with("https://i.ytimg.com/")),
+            id: song.id,
+            ..Song::default()
+        })
+        .collect()
 }
 
 impl TabState {
@@ -148,6 +181,7 @@ impl TabState {
         if !self.thumbnail.starts_with("https://i.ytimg.com/") {
             self.thumbnail.clear();
         }
+        self.upcoming = clean_songs(self.upcoming);
         self
     }
 }
@@ -155,7 +189,11 @@ impl TabState {
 /// Tells the tab to do something, or that FeatherTune is done with it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ToTab {
+    /// For extensions without a queue.
     Command(&'static str),
+    /// A change to the queue or the music, as src/room/host.ts names them.
+    Request { action: &'static str, songs: Vec<Song>, position: Option<usize> },
+    Search { id: u64, query: String },
     End(String),
 }
 
@@ -165,11 +203,40 @@ pub struct Tab {
     pub id: u64,
     pub sound: Arc<TabSound>,
     to_tab: mpsc::UnboundedSender<ToTab>,
+    /// Searches the extension hasn't answered yet.
+    searches: Arc<Mutex<HashMap<u64, oneshot::Sender<Vec<Song>>>>>,
 }
 
 impl Tab {
     pub fn send(&self, message: ToTab) {
         let _ = self.to_tab.send(message);
+    }
+
+    /// Finds songs on YouTube through the extension: links in the text, or
+    /// what a search for it shows.
+    pub async fn search(&self, query: &str) -> Result<Vec<Song>, String> {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let (sender, answer) = oneshot::channel();
+        if let Ok(mut searches) = self.searches.lock() {
+            searches.insert(id, sender);
+        }
+        self.send(ToTab::Search { id, query: query.into() });
+        let answer = tokio::time::timeout(Duration::from_secs(15), answer).await;
+        if let Ok(mut searches) = self.searches.lock() {
+            searches.remove(&id);
+        }
+        match answer {
+            Ok(Ok(songs)) => Ok(songs),
+            _ => Err("the browser didn't answer. Try again.".into()),
+        }
+    }
+
+    fn found(&self, id: u64, songs: Vec<Song>) {
+        let search = self.searches.lock().ok().and_then(|mut searches| searches.remove(&id));
+        if let Some(search) = search {
+            let _ = search.send(clean_songs(songs));
+        }
     }
 }
 
@@ -185,6 +252,7 @@ pub trait Listener: Clone + Send + Sync + 'static {
 #[serde(tag = "type", rename_all = "lowercase")]
 enum FromTab {
     State(TabState),
+    Found { id: u64, songs: Vec<Song> },
 }
 
 /// Accepts the extension's connections for as long as FeatherTune runs.
@@ -234,7 +302,7 @@ async fn connection(stream: TcpStream, tabs: impl Listener) -> Result<(), String
         .map_err(|_| "the connection never finished opening".to_string())?
         .map_err(|error| error.to_string())?;
     let (to_tab, mut from_app) = mpsc::unbounded_channel();
-    let tab = Tab { id: NEXT_ID.fetch_add(1, Ordering::Relaxed), sound: Arc::default(), to_tab };
+    let tab = Tab { id: NEXT_ID.fetch_add(1, Ordering::Relaxed), sound: Arc::default(), to_tab, searches: Arc::default() };
     let mut started = false;
     let result = loop {
         tokio::select! {
@@ -245,8 +313,16 @@ async fn connection(stream: TcpStream, tabs: impl Listener) -> Result<(), String
                     }
                 }
                 Ok(Some(Ok(Message::Text(text)))) => {
-                    let Ok(FromTab::State(state)) = serde_json::from_str(&text) else {
-                        continue;
+                    let state = match serde_json::from_str(&text) {
+                        Ok(FromTab::State(state)) => state,
+                        Ok(FromTab::Found { id, songs }) => {
+                            tab.found(id, songs);
+                            continue;
+                        }
+                        Err(error) => {
+                            log::info!("Browser tab sound: unreadable message: {error}");
+                            continue;
+                        }
                     };
                     let state = state.cleaned();
                     if started {
@@ -276,6 +352,11 @@ async fn connection(stream: TcpStream, tabs: impl Listener) -> Result<(), String
             Some(message) = from_app.recv() => {
                 let (json, last) = match message {
                     ToTab::Command(command) => (serde_json::json!({ "type": "command", "command": command }), false),
+                    ToTab::Request { action, songs, position } => (
+                        serde_json::json!({ "type": "request", "action": action, "songs": songs, "position": position }),
+                        false,
+                    ),
+                    ToTab::Search { id, query } => (serde_json::json!({ "type": "search", "id": id, "query": query }), false),
                     ToTab::End(problem) => (serde_json::json!({ "type": "end", "problem": problem }), true),
                 };
                 let sent = socket.send(Message::text(json.to_string())).await;
@@ -381,7 +462,7 @@ mod tests {
             Ok("General".into())
         }
         fn changed(&self, _id: u64, state: TabState) {
-            self.log.lock().unwrap().push(format!("changed {} {}", state.title, state.playing));
+            self.log.lock().unwrap().push(format!("changed {} {}{}", state.title, state.playing, state.upcoming.iter().map(|s| format!(" +{}", s.id)).collect::<String>()));
         }
         fn ended(&self, _id: u64) {
             self.log.lock().unwrap().push("ended".into());
@@ -419,6 +500,23 @@ mod tests {
             assert!(read(&tab.sound, 100).iter().all(|sample| *sample == 0.5));
             tab.send(ToTab::Command("pause"));
             assert!(socket.next().await.unwrap().unwrap().to_text().unwrap().contains("pause"));
+            let asked = tokio::spawn({
+                let tab = tab.clone();
+                async move { tab.search("a song").await }
+            });
+            let text = socket.next().await.unwrap().unwrap().to_text().unwrap().to_string();
+            let search: serde_json::Value = serde_json::from_str(&text).unwrap();
+            assert_eq!((&search["type"], &search["query"]), (&"search".into(), &"a song".into()));
+            let answer = serde_json::json!({ "type": "found", "id": search["id"], "songs": [
+                { "id": "dQw4w9WgXcQ", "title": "Found", "artist": "", "thumbnail": null, "duration": null, "playable": true },
+                { "id": "../nonsense", "title": "Bad" },
+            ] });
+            socket.send(Message::text(answer.to_string())).await.unwrap();
+            let found = asked.await.unwrap().unwrap();
+            assert_eq!(found.len(), 1);
+            assert_eq!(found[0].webpage_url, "https://www.youtube.com/watch?v=dQw4w9WgXcQ");
+            tab.send(ToTab::Request { action: "play", songs: found, position: None });
+            assert!(socket.next().await.unwrap().unwrap().to_text().unwrap().contains("dQw4w9WgXcQ"));
             tab.send(ToTab::End(String::new()));
             assert!(socket.next().await.unwrap().unwrap().to_text().unwrap().contains("end"));
             while recorder.log.lock().unwrap().len() < 3 {
@@ -449,12 +547,21 @@ mod tests {
             let tab = recorder.tab.lock().unwrap().clone().expect("the extension connected");
             let mut heard = Vec::new();
             let mut clock = tokio::time::interval(Duration::from_millis(20));
-            for tick in 0..600 {
+            for tick in 0..800 {
                 clock.tick().await;
                 heard.extend(read(&tab.sound, 20));
+                let request = |action, songs| tab.send(ToTab::Request { action, songs, position: None });
                 match tick {
-                    300 => tab.send(ToTab::Command("pause")),
-                    450 => tab.send(ToTab::Command("play")),
+                    100 => {
+                        let tab = tab.clone();
+                        tokio::spawn(async move {
+                            let songs = tab.search("https://youtu.be/BBBBBBBBBBB https://youtu.be/CCCCCCCCCCC").await.unwrap();
+                            tab.send(ToTab::Request { action: "play", songs, position: None });
+                        });
+                    }
+                    200 => request("skip", vec![]),
+                    300 => request("pause", vec![]),
+                    400 => request("resume", vec![]),
                     _ => {}
                 }
             }

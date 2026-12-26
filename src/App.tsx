@@ -6,8 +6,9 @@ import './App.css'
 import { api, errorMessage } from './api'
 import { formatTime } from './components/format'
 import { ScrollingText, SongList } from './components/SongList'
-import { ChapterIcon, DownloadIcon, SpeakerIcon, ThumbDownIcon } from './components/Icons'
+import { ChapterIcon, DiscordIcon, DownloadIcon, SpeakerIcon, ThumbDownIcon } from './components/Icons'
 import { useDragReorder } from './components/useDragReorder'
+import { useWindowShape } from './components/useWindowShape'
 import { ArtistView } from './features/artist/ArtistView'
 import { HomeView } from './features/home/HomeView'
 import { ImportDialog } from './features/import/ImportDialog'
@@ -126,6 +127,7 @@ function App() {
   })
   const [youtubeStatus, setYoutubeStatus] = useState<YouTubeAuthStatus | null>(null)
   const [uiScale, setUiScale] = useState(1)
+  const shape = useWindowShape(uiScale)
   const [theme, setTheme] = useState('midnight')
   const [cookieBrowser, setCookieBrowser] = useState('none')
   const [cookieFile, setCookieFile] = useState('')
@@ -732,6 +734,8 @@ function App() {
     <div
       className="app-shell"
       data-theme={theme}
+      data-width={shape.width}
+      data-short={shape.short || undefined}
       style={{ '--ui-scale': uiScale } as CSSProperties}
     >
       <aside className="sidebar">
@@ -762,10 +766,12 @@ function App() {
               className={tab === value ? 'active' : ''}
               aria-current={tab === value ? 'page' : undefined}
               onClick={() => setTab(value)}
+              title={shape.width === 'tiny' ? label : undefined}
+              aria-label={label}
               key={value}
             >
               <span aria-hidden="true">{icon}</span>
-              {label}
+              <div className="label">{label}</div>
             </button>
           ))}
         </nav>
@@ -2000,6 +2006,28 @@ function App() {
               >
                 {discord.status.tabTitle ? '🌐' : '🔊'} <span>{discord.status.voice.channelName}</span>
               </button>
+            )}
+            {discord.status?.voice && (
+              <div className="volume discord-volume">
+                <button
+                  className="mute-button"
+                  onClick={discord.toggleBotMute}
+                  aria-label={discord.volume === 0 ? 'Unmute the Discord bot' : 'Mute the Discord bot'}
+                  title={`${discord.volume === 0 ? 'Unmute' : 'Mute'} the bot for everyone in the call`}
+                >
+                  <DiscordIcon muted={discord.volume === 0} />
+                </button>
+                <input
+                  type="range"
+                  min="0"
+                  max="1"
+                  step="0.01"
+                  value={discord.volume}
+                  onChange={(event) => discord.setVolume(Number(event.target.value))}
+                  aria-label="Discord bot volume"
+                  title={`Discord bot volume ${Math.round(discord.volume * 100)}%`}
+                />
+              </div>
             )}
             <div className="volume">
               <button

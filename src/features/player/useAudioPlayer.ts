@@ -18,6 +18,14 @@ const STREAM_TTL_MS = 25 * 60 * 1000
 /** YouTube's own player is a stand-in; look for a real stream again sooner. */
 const EMBED_TTL_MS = 10 * 60 * 1000
 const PRELOAD_REMAINING_SECONDS = 28
+/** Unplayable songs in a row to pass over before stopping to say so. */
+const MAX_FAILURES_IN_A_ROW = 3
+/** Finding and opening a song may take this long. */
+const LOADING_MS = 60_000
+/** A stream standing still this long gets a fresh start from the same spot. */
+const STALLED_MS = 12_000
+/** Playing this long since the last hiccup earns a song all its retries back. */
+const STEADY_MS = 60_000
 // A manual skip this close to the end counts as a finished listen, not a skip.
 const COMPLETED_FRACTION = 0.9
 // With crossfade off, the next song still starts a moment before the current
@@ -133,6 +141,7 @@ export function useAudioPlayer() {
   const statusRef = useRef<PlaybackStatus>('idle')
   // True while resolveAndPlay is choosing a source; it reports its own errors.
   const resolving = useRef(false)
+  const resolvingSince = useRef(0)
   const queueRef = useRef(queue)
   const indexRef = useRef(currentIndex)
   const requestId = useRef(0)
@@ -140,6 +149,15 @@ export function useAudioPlayer() {
   // mid-song. YouTube sometimes hands out URLs that stop after the first
   // megabyte; a fresh URL almost always works.
   const recoveries = useRef(new Map<string, number>())
+  const lastRecovery = useRef(0)
+  /** Songs in a row that couldn't be played, and what to say about them. */
+  const failures = useRef(0)
+  const skippedNotice = useRef<string | null>(null)
+  /** The song that stopped because this PC was offline. */
+  const waitingForNetwork = useRef<{ song: Song; position: number } | null>(null)
+  const failedRef = useRef<(song: Song, message: string) => void>(() => undefined)
+  /** The next song that couldn't be fetched ahead of time. */
+  const preloadFailed = useRef<string | null>(null)
   const hydrated = useRef(false)
   const shouldAutoPlay = useRef(false)
   const youtubeFrame = useRef<HTMLIFrameElement | null>(null)
@@ -306,8 +324,8 @@ export function useAudioPlayer() {
     }
     youtubeTimeout.current = window.setTimeout(() => {
       youtubeTimeout.current = null
-      setStatus('paused')
-      setError(
+      failedRef.current(
+        song,
         `"${song.title}" could not be played. YouTube blocked the audio stream and the embedded player could not start it either. Try Settings → Playback tool → Check for update.`,
       )
     }, 15000)
@@ -320,7 +338,12 @@ export function useAudioPlayer() {
       const token = ++requestId.current
       resolving.current = true
       cancelTransition()
-      setError(null)
+      waitingForNetwork.current = null
+      preloadFailed.current = null
+      resolvingSince.current = performance.now()
+      // Keep saying why the song before this one was passed over.
+      setError(skippedNotice.current)
+      skippedNotice.current = null
       setStatus('loading')
       const isYouTubeSong = /^[\w-]{11}$/.test(song.id) && Boolean(song.webpageUrl)
       try {
@@ -366,8 +389,8 @@ export function useAudioPlayer() {
         }
       } catch (caught) {
         if (token !== requestId.current || isAbortError(caught)) return
-        setStatus('paused')
-        setError(errorMessage(caught))
+        if (!navigator.onLine) waitingForNetwork.current = { song, position: startAt }
+        failedRef.current(song, errorMessage(caught))
       } finally {
         if (token === requestId.current) resolving.current = false
       }
@@ -426,6 +449,7 @@ export function useAudioPlayer() {
       indexRef.current = nextIndex
       setCurrentIndex(nextIndex)
       playbackMode.current = 'direct'
+      skippedNotice.current = null
       youtubeCommand('stopVideo')
       engine.prepare(preload, nextSong.id)
       applyVolume()
@@ -451,6 +475,31 @@ export function useAudioPlayer() {
     shouldAutoPlay.current = true
   }, [applyVolume, cancelTransition, engine, isPreloaded, resolveAndPlay, youtubeCommand])
   moveToRef.current = moveTo
+
+  /** A song can't be played: go on with the next, so the music doesn't stop. */
+  failedRef.current = (song, message) => {
+    failures.current += 1
+    const next = followingIndex(indexRef.current)
+    if (
+      !navigator.onLine ||
+      following.current ||
+      next < 0 ||
+      next === indexRef.current ||
+      failures.current > MAX_FAILURES_IN_A_ROW
+    ) {
+      failures.current = 0
+      setStatus('paused')
+      setError(
+        navigator.onLine ? message : "You're offline. The music carries on when the connection is back.",
+      )
+      return
+    }
+    skippedNotice.current = message.includes(song.title)
+      ? `Skipped a song. ${message}`
+      : `Skipped "${song.title}": ${message}`
+    setError(skippedNotice.current)
+    moveTo(next, false)
+  }
 
   /** Starts the preloaded next song while the current one fades out. */
   const startTransition = useCallback(() => {
@@ -493,6 +542,78 @@ export function useAudioPlayer() {
     })
   }, [applyVolume, engine, followingIndex, isPreloaded, resolveAndPlay])
 
+  /** Gets a fresh stream and carries on from the same spot; false after too many tries. */
+  const recoverRef = useRef<(song: Song, audio: HTMLAudioElement) => boolean>(() => false)
+  recoverRef.current = (song, audio) => {
+    const position = audio.currentTime || timeRef.current
+    if (!navigator.onLine) {
+      waitingForNetwork.current = { song, position }
+      audio.pause()
+      setStatus('paused')
+      setError("You're offline. The music carries on when the connection is back.")
+      return true
+    }
+    if (performance.now() - lastRecovery.current > STEADY_MS) recoveries.current.delete(song.id)
+    const tries = recoveries.current.get(song.id) ?? 0
+    if (tries >= 2) return false
+    recoveries.current.set(song.id, tries + 1)
+    lastRecovery.current = performance.now()
+    streamCache.current.delete(song.id)
+    // Otherwise the same dead stream would count as already loaded.
+    audio.removeAttribute('src')
+    // Never exactly 0: that means a fresh play, with all its retries back.
+    void resolveAndPlay(song, Math.max(position, 0.01))
+    return true
+  }
+
+  // Streams can stop without an error, for example after the PC slept.
+  useEffect(() => {
+    let last = { time: -1, at: performance.now() }
+    const timer = window.setInterval(() => {
+      const audio = playingRef.current
+      const now = performance.now()
+      // Timers stop during sleep; give the stream a moment afterwards.
+      const slept = now - last.at > STALLED_MS * 3
+      const stuck = queueRef.current[indexRef.current]
+      if (resolving.current && stuck && !following.current && !slept && now - resolvingSince.current > LOADING_MS) {
+        requestId.current += 1
+        resolving.current = false
+        failedRef.current(stuck, `"${stuck.title}" took too long to load.`)
+        return
+      }
+      const waiting =
+        statusRef.current === 'playing' &&
+        playbackMode.current === 'direct' &&
+        !resolving.current &&
+        !audio.paused &&
+        !audio.ended
+      if (!waiting || slept || audio.currentTime !== last.time) {
+        last = { time: audio.currentTime, at: now }
+        return
+      }
+      if (now - last.at < STALLED_MS) return
+      last.at = now
+      const song = queueRef.current[indexRef.current]
+      if (song && !song.localPath && !recoverRef.current(song, audio)) {
+        audio.pause()
+        failedRef.current(song, `"${song.title}" keeps stopping.`)
+      }
+    }, 2000)
+    const onOnline = () => {
+      const waiting = waitingForNetwork.current
+      if (!waiting || statusRef.current === 'playing') return
+      waitingForNetwork.current = null
+      if (queueRef.current[indexRef.current]?.id !== waiting.song.id) return
+      streamCache.current.delete(waiting.song.id)
+      void resolveAndPlay(waiting.song, waiting.position)
+    }
+    window.addEventListener('online', onOnline)
+    return () => {
+      window.clearInterval(timer)
+      window.removeEventListener('online', onOnline)
+    }
+  }, [resolveAndPlay])
+
   const handleTrackEnded = useCallback(() => {
     const active = queueRef.current[indexRef.current]
     if (active) void api.recordListen(active, true, false)
@@ -514,6 +635,8 @@ export function useAudioPlayer() {
     if (repeatRef.current === 'one') return
     const nextSong = queueRef.current[followingIndex(indexRef.current)]
     if (!nextSong || nextSong.id === preloadingId.current) return
+    // Asking again every moment only makes YouTube refuse more.
+    if (preloadFailed.current === nextSong.id) return
     const preload = preloadRef.current
     if (
       preload.dataset.songId === nextSong.id &&
@@ -544,6 +667,7 @@ export function useAudioPlayer() {
       preload.src = playableUrl(stream.streamUrl)
       preload.load()
     } catch {
+      preloadFailed.current = nextSong.id
       if (preloadingId.current === nextSong.id) preloadingId.current = null
     }
   }, [followingIndex, resolveStream])
@@ -562,7 +686,8 @@ export function useAudioPlayer() {
         '*',
       )
       youtubeCommand('addEventListener', ['onStateChange'])
-      youtubeCommand('setVolume', [volumeRef.current * 100])
+      youtubeCommand('addEventListener', ['onError'])
+      youtubeCommand('setVolume', [outputMuted.current ? 0 : volumeRef.current * 100])
       youtubeCommand('playVideo')
     }
     frame.addEventListener('load', handleLoad)
@@ -580,8 +705,17 @@ export function useAudioPlayer() {
         return
       }
       if (message.event === 'onReady') {
-        youtubeCommand('setVolume', [volumeRef.current * 100])
+        youtubeCommand('setVolume', [outputMuted.current ? 0 : volumeRef.current * 100])
         youtubeCommand('playVideo')
+        return
+      }
+      if (playbackMode.current !== 'youtube') return
+      if (message.event === 'onError') {
+        // Removed, private, or not allowed outside youtube.com.
+        const song = queueRef.current[indexRef.current]
+        if (youtubeTimeout.current !== null) window.clearTimeout(youtubeTimeout.current)
+        youtubeTimeout.current = null
+        if (song) failedRef.current(song, `"${song.title}" can only be played on YouTube's own site.`)
         return
       }
       const info = message.info
@@ -656,6 +790,7 @@ export function useAudioPlayer() {
     }
     const onPlay = (event: Event) => {
       if (event.target !== playingRef.current) return
+      failures.current = 0
       setStatus('playing')
     }
     const onPause = (event: Event) => {
@@ -681,17 +816,12 @@ export function useAudioPlayer() {
       }
       if (!audio.getAttribute('src') || resolving.current) return
       const song = queueRef.current[indexRef.current]
-      const tries = song ? (recoveries.current.get(song.id) ?? 0) : 2
-      if (song && playbackMode.current === 'direct' && tries < 2) {
-        // The stream broke off mid-song: get a fresh URL and carry on
-        // from the same spot.
-        recoveries.current.set(song.id, tries + 1)
-        streamCache.current.delete(song.id)
-        void resolveAndPlay(song, audio.currentTime || 0)
-        return
+      if (song && playbackMode.current === 'direct' && recoverRef.current(song, audio)) return
+      if (song) failedRef.current(song, mediaErrorMessage(audio))
+      else {
+        setStatus('paused')
+        setError(mediaErrorMessage(audio))
       }
-      setStatus('paused')
-      setError(mediaErrorMessage(audio))
     }
     const bind = (audio: HTMLAudioElement) => {
       audio.addEventListener('timeupdate', onTime)
@@ -876,8 +1006,10 @@ export function useAudioPlayer() {
     const audio = playingRef.current
     if (!audio.src || audio.error !== null) {
       // Nothing loaded, or the stream died (e.g. its URL expired): fetch anew.
-      if (audio.error !== null) streamCache.current.delete(current.id)
-      void resolveAndPlay(current)
+      const died = audio.error !== null
+      if (died) streamCache.current.delete(current.id)
+      // Pick up where it broke off.
+      void resolveAndPlay(current, died ? timeRef.current : 0)
     } else if (audio.paused) {
       void engine
         .resume()
@@ -898,6 +1030,7 @@ export function useAudioPlayer() {
 
   const stop = useCallback(() => {
     requestId.current += 1
+    waitingForNetwork.current = null
     cancelTransition()
     playingRef.current.pause()
     // A song that is still fading out after a crossfade stops too.

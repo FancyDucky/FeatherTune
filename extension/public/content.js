@@ -65,6 +65,7 @@
       song: id ? describe(id, media) : null,
       playing: Boolean(media && id && !media.paused && !ad),
       position: lastRealPosition,
+      failed: Boolean(document.querySelector('#movie_player .ytp-error')?.offsetParent),
     })
   }
 
@@ -103,17 +104,6 @@
       case 'next':
         if (!click('.ytp-next-button') && !click('ytmusic-player-bar .next-button') && media) {
           media.currentTime = media.duration
-        }
-        break
-      case 'previous':
-        // YouTube only has a previous button in playlists; otherwise start over.
-        if (media && media.currentTime > 5) media.currentTime = 0
-        else if (
-          !click('.ytp-prev-button[aria-disabled="false"]') &&
-          !click('ytmusic-player-bar .previous-button') &&
-          media
-        ) {
-          media.currentTime = 0
         }
         break
       case 'load':

@@ -246,7 +246,11 @@ function discordSection(discord: DiscordTab, active?: chrome.tabs.Tab) {
           textContent: discord.phase === 'live' ? 'Playing in Discord' : 'Connecting…',
         }),
         el('strong', { textContent: discord.title ?? 'Browser tab' }),
-        el('span', { textContent: "You'll hear it in the call, not from the tab." }),
+        el('span', {
+          textContent: discord.upcoming.length
+            ? `Up next: ${discord.upcoming[0]}${discord.upcoming.length > 1 ? ` and ${discord.upcoming.length - 1} more` : ''}`
+            : 'People in the call can add songs with "play".',
+        }),
       ),
       el('button', {
         className: 'danger',
@@ -261,7 +265,7 @@ function discordSection(discord: DiscordTab, active?: chrome.tabs.Tab) {
   section.append(
     el('p', {
       textContent:
-        "Sends this tab's sound to the bot in FeatherTune on this PC. The tab itself goes quiet. Good for songs the bot can't play.",
+        "Sends this tab's sound to the bot in FeatherTune on this PC. The tab itself goes quiet, and songs added in Discord play here.",
     }),
     el('button', {
       textContent: 'Play this tab in Discord',

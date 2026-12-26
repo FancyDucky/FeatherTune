@@ -44,7 +44,10 @@ export function useDiscord(
       const next = await api.discordStatus()
       setStatus(next)
       // Only adopt the saved volume while nobody is dragging the slider.
-      if (volumeSave.current === null) setVolumeState(next.volume)
+      if (volumeSave.current === null) {
+        setVolumeState(next.volume)
+        if (next.volume > 0) lastAudibleVolume.current = next.volume
+      }
     } catch {
       // The status is shown again on the next event.
     }
@@ -150,6 +153,10 @@ export function useDiscord(
     }, 60)
   }, [])
 
+  const toggleBotMute = useCallback(() => {
+    setVolume(volume > 0 ? 0 : lastAudibleVolume.current)
+  }, [setVolume, volume])
+
   const setMuteLocal = useCallback((value: boolean) => {
     setMuteLocalState(value)
     void api.setSetting('discord_mute_local', String(value))
@@ -179,6 +186,7 @@ export function useDiscord(
     setMuteLocal,
     volume,
     setVolume,
+    toggleBotMute,
   }
 }
 
