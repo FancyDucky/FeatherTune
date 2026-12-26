@@ -24,13 +24,14 @@ use serenity::all::{
     UnavailableGuild, UserId, VoiceState,
 };
 use serenity::async_trait;
-use songbird::input::{File as FileInput, HttpRequest, Input};
-use songbird::tracks::{ReadyState, TrackHandle};
+use songbird::input::File as FileInput;
+use songbird::tracks::{ReadyState, Track, TrackHandle};
 use songbird::{SerenityInit, Songbird};
 use tauri::{AppHandle, Emitter, Manager};
 use url::Url;
 
-use crate::models::Song;
+use crate::models::{Chapter, Song};
+use crate::voice_stream::{self, Opened};
 use crate::youtube;
 
 /// How far the bot may drift from FeatherTune before it seeks to catch up.
@@ -52,6 +53,8 @@ const ICONS: &[(&str, &[u8])] = &[
     ("ft1_play", include_bytes!("../../branding/discord-icons/play.png")),
     ("ft1_pause", include_bytes!("../../branding/discord-icons/pause.png")),
     ("ft1_next", include_bytes!("../../branding/discord-icons/next.png")),
+    ("ft1_chapter_previous", include_bytes!("../../branding/discord-icons/chapter_previous.png")),
+    ("ft1_chapter_next", include_bytes!("../../branding/discord-icons/chapter_next.png")),
     ("ft1_stop", include_bytes!("../../branding/discord-icons/stop.png")),
     ("ft1_shuffle", include_bytes!("../../branding/discord-icons/shuffle.png")),
     ("ft1_shuffle_off", include_bytes!("../../branding/discord-icons/shuffle_off.png")),
@@ -108,6 +111,8 @@ struct Connection {
 struct Playing {
     song_id: String,
     handle: TrackHandle,
+    /// Where in the song the track begins; its own position counts from there.
+    starts_at: f64,
 }
 
 #[derive(Default)]
@@ -128,6 +133,62 @@ pub struct PlayerSnapshot {
     pub upcoming: Vec<Song>,
     #[serde(default)]
     pub shuffle: bool,
+    /// The song's chapters, when it has any.
+    #[serde(default)]
+    pub chapters: Vec<Chapter>,
+}
+
+impl PlayerSnapshot {
+    /// Where the song is by now, in seconds, for a report received at `received`.
+    fn position_now(&self, received: Instant) -> f64 {
+        let since = if self.playing { received.elapsed().as_secs_f64() } else { 0.0 };
+        self.position + since
+    }
+}
+
+/// Going back restarts a chapter that has played longer than this (seconds).
+const CHAPTER_RESTART_SECONDS: f64 = 3.0;
+
+/// The chapter playing at `position`.
+fn chapter_at(chapters: &[Chapter], position: f64) -> usize {
+    chapters.iter().rposition(|chapter| chapter.start <= position).unwrap_or(0)
+}
+
+/// Where a chapter command leads, or why it leads nowhere.
+fn chapter_target(chapters: &[Chapter], position: f64, command: &Command) -> Result<usize, String> {
+    if chapters.is_empty() {
+        return Err("This song has no chapters.".into());
+    }
+    let current = chapter_at(chapters, position);
+    match command {
+        Command::NextChapter if current + 1 < chapters.len() => Ok(current + 1),
+        Command::NextChapter => Err("This is the last chapter. `skip` goes to the next song.".into()),
+        Command::PreviousChapter if position - chapters[current].start > CHAPTER_RESTART_SECONDS => Ok(current),
+        Command::PreviousChapter => Ok(current.saturating_sub(1)),
+        Command::Chapter(n) if (1..=chapters.len()).contains(n) => Ok(n - 1),
+        _ => Err(format!("This song has chapters 1–{}; type `chapters` to see them.", chapters.len())),
+    }
+}
+
+/// The chapter list for chat: from just before the current one, as many as fit.
+fn chapter_lines(chapters: &[Chapter], position: f64) -> String {
+    let current = chapter_at(chapters, position);
+    let first = current.saturating_sub(3);
+    let mut text = format!("**Chapters** ({}) — `chapter 5` jumps to one", chapters.len());
+    if first > 0 {
+        text.push_str(&format!("\n…{first} earlier"));
+    }
+    for (index, chapter) in chapters.iter().enumerate().skip(first) {
+        // Leaves room under Discord's 2000 characters.
+        if index >= first + 15 {
+            text.push_str(&format!("\n…and {} more", chapters.len() - index));
+            break;
+        }
+        let title = escape_markdown(&shorten(&chapter.title, 50));
+        text.push_str(&format!("\n{}. `{}` ", index + 1, clock(chapter.start)));
+        text.push_str(&if index == current { format!("**{title}** ◀") } else { title });
+    }
+    text
 }
 
 pub struct Discord {
@@ -590,40 +651,38 @@ fn http_client() -> &'static reqwest012::Client {
     })
 }
 
-/// The file size YouTube puts in a stream URL. YouTube wants ranges with an
-/// explicit end, which songbird only sends when it knows the size.
-fn stream_length(url: &str) -> Option<u64> {
-    Url::parse(url)
-        .ok()?
-        .query_pairs()
-        .find(|(key, _)| key == "clen")
-        .and_then(|(_, value)| value.parse().ok())
-}
-
-async fn input_for(app: &AppHandle, song: &Song) -> Result<Input, String> {
+/// Opens a song at the position `target` gives, in seconds.
+async fn open_song(app: &AppHandle, song: &Song, target: impl Fn() -> f64) -> Result<Opened, String> {
+    let failed = |error: String| format!("“{}” can't be played in Discord: {error}", song.title);
     if let Some(path) = song.local_path.as_deref() {
         if std::path::Path::new(path).is_file() {
-            return Ok(FileInput::new(path.to_string()).into());
+            let input = FileInput::new(path.to_string()).into();
+            return voice_stream::ready(input, 0.0, target).await.map_err(failed);
         }
     }
     if song.webpage_url.is_empty() {
         return Err(format!("“{}” is a local file that no longer exists.", song.title));
     }
     let discord = app.state::<Discord>();
-    let url = match discord.cached_stream(&song.id) {
-        Some(url) => url,
-        None => {
-            let cookies = crate::cookie_source(app);
-            let stream = youtube::resolve_stream(app, &song.id, cookies.as_ref())
-                .await
-                .map_err(|error| format!("“{}” can't be played in Discord: {error}", song.title))?;
-            discord.remember_stream(&song.id, &stream.stream_url);
-            stream.stream_url
+    if let Some(url) = discord.cached_stream(&song.id) {
+        match voice_stream::open_url(http_client(), &url, &target).await {
+            Ok(opened) => return Ok(opened),
+            Err(error) => {
+                // The URL has most likely expired; get a fresh one below.
+                log::info!("Discord: reopening “{}”: {error}", song.title);
+                discord.forget_stream(&song.id);
+            }
         }
-    };
-    let mut request = HttpRequest::new(http_client().clone(), url.clone());
-    request.content_length = stream_length(&url);
-    Ok(request.into())
+    }
+    let cookies = crate::cookie_source(app);
+    let stream = youtube::resolve_stream(app, &song.id, cookies.as_ref())
+        .await
+        .map_err(failed)?;
+    let opened = voice_stream::open_url(http_client(), &stream.stream_url, &target)
+        .await
+        .map_err(failed)?;
+    discord.remember_stream(&song.id, &stream.stream_url);
+    Ok(opened)
 }
 
 /// Makes the bot play what FeatherTune is playing.
@@ -646,14 +705,6 @@ async fn apply(app: &AppHandle) {
             log::info!("Discord: in voice, but FeatherTune hasn't reported a song yet");
             return;
         };
-        let expected = |received: Instant| {
-            snapshot.position
-                + if snapshot.playing {
-                    received.elapsed().as_secs_f64()
-                } else {
-                    0.0
-                }
-        };
         let Some(song) = snapshot.song.clone() else {
             if let Some(playing) = mirror.track.take() {
                 let _ = playing.handle.stop();
@@ -670,23 +721,34 @@ async fn apply(app: &AppHandle) {
                     } else {
                         playing.handle.pause()
                     };
-                    let target = expected(received);
-                    if state.ready == ReadyState::Playable
-                        && (state.position.as_secs_f64() - target).abs() > DRIFT_SECONDS
-                    {
-                        let _ = playing.handle.seek(Duration::from_secs_f64(target.max(0.0)));
+                    let position = playing.starts_at + state.position.as_secs_f64();
+                    let drift = position - snapshot.position_now(received);
+                    if state.ready != ReadyState::Playable || drift.abs() <= DRIFT_SECONDS {
+                        return;
                     }
-                    return;
+                    // Someone skipped within the song: open it at the new
+                    // spot below, while this one plays on until it's ready.
                 }
-                // The track ended or failed; start it again below.
+                // Or the track ended or failed; start it again below.
             }
         }
 
-        if let Some(playing) = mirror.track.take() {
-            let _ = playing.handle.stop();
+        if mirror.track.as_ref().is_some_and(|playing| playing.song_id != song.id) {
+            if let Some(playing) = mirror.track.take() {
+                let _ = playing.handle.stop();
+            }
         }
-        let input = match input_for(app, &song).await {
-            Ok(input) => input,
+        let began = Instant::now();
+        // Asks afresh each time, so a skip made while it loads counts too.
+        let target = || {
+            let (latest, received) = discord
+                .snapshot()
+                .filter(|(latest, _)| latest.song.as_ref().is_some_and(|s| s.id == song.id))
+                .unwrap_or_else(|| (snapshot.clone(), received));
+            latest.position_now(received).max(0.0)
+        };
+        let opened = match open_song(app, &song, target).await {
+            Ok(opened) => opened,
             Err(message) => {
                 notice(app, message);
                 return;
@@ -706,33 +768,25 @@ async fn apply(app: &AppHandle) {
             }
             continue;
         }
-        let (snapshot, received) = current.expect("checked above");
-        let handle = call.lock().await.play_only_input(input);
-        let _ = handle.set_volume(discord.volume());
-        let target = snapshot.position
-            + if snapshot.playing {
-                received.elapsed().as_secs_f64()
-            } else {
-                0.0
-            };
-        // A song that just started plays from the top rather than skipping
-        // its first second to match FeatherTune exactly.
-        if target > 2.0 {
-            let _ = handle.seek(Duration::from_secs_f64(target));
-        }
+        let (snapshot, _) = current.expect("checked above");
+        let mut track = Track::new(opened.input).volume(discord.volume());
         if !snapshot.playing {
-            let _ = handle.pause();
+            track = track.pause();
         }
+        let handle = call.lock().await.play_only(track);
         log::info!(
-            "Discord: playing “{}” from {target:.1}s{}",
+            "Discord: playing “{}” from {:.1}s{}, ready in {:.1}s",
             song.title,
-            if snapshot.playing { "" } else { " (paused)" }
+            opened.starts_at,
+            if snapshot.playing { "" } else { " (paused)" },
+            began.elapsed().as_secs_f64()
         );
         watch_for_failure(app, &handle, &song);
-        report_progress(&handle, &song.title);
+        report_progress(&handle, &song.title, opened.starts_at);
         mirror.track = Some(Playing {
             song_id: song.id.clone(),
             handle,
+            starts_at: opened.starts_at,
         });
         return;
     }
@@ -740,7 +794,7 @@ async fn apply(app: &AppHandle) {
 
 /// Logs how a new track is doing a few seconds in, so a silent bot can be
 /// told apart from one whose stream never loaded.
-fn report_progress(handle: &TrackHandle, title: &str) {
+fn report_progress(handle: &TrackHandle, title: &str, starts_at: f64) {
     let (handle, title) = (handle.clone(), title.to_string());
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_secs(6)).await;
@@ -749,7 +803,7 @@ fn report_progress(handle: &TrackHandle, title: &str) {
                 "Discord: “{title}” after 6s: {:?}, {:?}, at {:.1}s, volume {}",
                 state.playing,
                 state.ready,
-                state.position.as_secs_f64(),
+                starts_at + state.position.as_secs_f64(),
                 state.volume
             ),
             Err(error) => log::warn!("Discord: “{title}” after 6s: {error:?}"),
@@ -851,6 +905,7 @@ struct PanelView {
     duration: f64,
     upcoming: Vec<Song>,
     shuffle: bool,
+    chapters: usize,
     footer: Option<String>,
     room_url: Option<String>,
 }
@@ -869,6 +924,7 @@ fn panel_view(discord: &Discord) -> PanelView {
                 duration,
                 upcoming: snapshot.upcoming,
                 shuffle: snapshot.shuffle,
+                chapters: snapshot.chapters.len(),
                 footer,
                 room_url,
             }
@@ -879,6 +935,7 @@ fn panel_view(discord: &Discord) -> PanelView {
             duration: 0.0,
             upcoming: Vec::new(),
             shuffle: false,
+            chapters: 0,
             footer,
             room_url,
         },
@@ -898,11 +955,14 @@ fn shorten(text: &str, limit: usize) -> String {
 /// The song's length. The panel only changes when something happens, so it
 /// shows no moving position.
 fn length_line(view: &PanelView) -> String {
+    let mut parts = Vec::new();
     if view.duration > 0.0 {
-        format!("Length `{}`", clock(view.duration))
-    } else {
-        String::new()
+        parts.push(format!("Length `{}`", clock(view.duration)));
     }
+    if view.chapters > 0 {
+        parts.push(format!("{} chapters", view.chapters));
+    }
+    parts.join(" · ")
 }
 
 fn up_next_lines(view: &PanelView) -> String {
@@ -1000,6 +1060,12 @@ fn panel_buttons(view: &PanelView, icons: &Icons) -> Vec<CreateActionRow> {
             button("ft:shuffle", "shuffle_off", '🔀')
         },
     ])];
+    if view.chapters > 0 {
+        rows.push(CreateActionRow::Buttons(vec![
+            button("ft:chapter:previous", "chapter_previous", '⏪').label("Previous chapter"),
+            button("ft:chapter:next", "chapter_next", '⏩').label("Next chapter"),
+        ]));
+    }
     if !view.upcoming.is_empty() {
         let options = view
             .upcoming
@@ -1290,6 +1356,11 @@ pub enum Command {
     Move(usize, usize),
     Clear,
     Shuffle,
+    NextChapter,
+    PreviousChapter,
+    /// Jump to chapter N, counting from 1.
+    Chapter(usize),
+    Chapters,
     /// Listen to a listen-together room (None: what followed wasn't a room).
     JoinRoom(Option<String>),
     LeaveRoom,
@@ -1353,6 +1424,12 @@ pub fn parse_command(content: &str) -> Option<Command> {
         }
         _ => {}
     }
+    let words: Vec<&str> = lower.split_whitespace().collect();
+    if let ["chapter", number] = words.as_slice() {
+        if let Ok(number) = number.trim_start_matches('#').parse() {
+            return Some(Command::Chapter(number));
+        }
+    }
     if let Some(query) = lower.strip_prefix("play ") {
         let query = bare[bare.len() - query.len()..].trim();
         return (!query.is_empty()).then(|| Command::PlaySearch(query.to_string()));
@@ -1369,6 +1446,10 @@ pub fn parse_command(content: &str) -> Option<Command> {
         "leave" | "disconnect" | "dc" => Command::Leave,
         "clear" | "clear queue" => Command::Clear,
         "shuffle" => Command::Shuffle,
+        "next chapter" | "skip chapter" | "chapter next" | "chapter skip" => Command::NextChapter,
+        "previous chapter" | "prev chapter" | "back chapter" | "chapter previous" | "chapter prev"
+        | "chapter back" => Command::PreviousChapter,
+        "chapters" | "chapter" => Command::Chapters,
         _ if text.starts_with('!') && lower == "help" => Command::Help,
         "feathertune help" | "feathertune" => Command::Help,
         _ => return None,
@@ -1417,6 +1498,7 @@ const HELP: &str = "**FeatherTune bot**\n\
 • `play <YouTube link>` — add a song (playlist links work too)\n\
 • `play <song name>` — search YouTube for it\n\
 • `skip` · `back` · `pause` · `resume` · `stop`\n\
+• `next chapter` · `previous chapter` · `chapter 3` · `chapters` — move around in long mixes\n\
 • `np` — show the now-playing panel with buttons · `queue` — what's next\n\
 • `remove 3` · `move 5 1` · `clear` · `shuffle` — edit Up next\n\
 • `join <room link or code>` — play a listen-together room here, in sync with \
@@ -1431,6 +1513,9 @@ struct DiscordRequest {
     requested_by: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     position: Option<usize>,
+    /// For 'seek': where to go in the song, in seconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    seconds: Option<f64>,
 }
 
 /// Asks FeatherTune to listen to a room, or to stop.
@@ -1487,18 +1572,55 @@ impl Handler {
             "stop" => "stopped the music".into(),
             other => other.to_string(),
         };
-        if let Ok(mut last) = self.app.state::<Discord>().last_action.lock() {
-            *last = Some(format!("{} {what}", shorten(by, 40)));
-        }
-        let _ = self.app.emit(
-            "discord-request",
+        self.send_request(
+            &what,
             DiscordRequest {
                 action,
                 songs,
                 requested_by: by.to_string(),
                 position,
+                seconds: None,
             },
         );
+    }
+
+    /// Passes a request to FeatherTune and notes on the panel who did `what`.
+    fn send_request(&self, what: &str, request: DiscordRequest) {
+        if let Ok(mut last) = self.app.state::<Discord>().last_action.lock() {
+            *last = Some(format!("{} {what}", shorten(&request.requested_by, 40)));
+        }
+        let _ = self.app.emit("discord-request", request);
+    }
+
+    /// Carries out a chapter command, or says why it can't.
+    fn change_chapter(&self, command: &Command, by: &str) -> Result<(), String> {
+        let discord = self.app.state::<Discord>();
+        let playing = discord.snapshot().and_then(|(snapshot, received)| {
+            let position = snapshot.position_now(received);
+            snapshot.song.map(|song| (song, snapshot.chapters, position))
+        });
+        let Some((song, chapters, position)) = playing else {
+            return Err("Nothing is playing.".into());
+        };
+        let chapter = &chapters[chapter_target(&chapters, position, command)?];
+        // Count from the new spot at once, so pressing twice moves twice.
+        if let Ok(mut current) = discord.snapshot.lock() {
+            if let Some((snapshot, received)) = current.as_mut() {
+                snapshot.position = chapter.start;
+                *received = Instant::now();
+            }
+        }
+        self.send_request(
+            &format!("went to chapter {}", shorten(&chapter.title, 60)),
+            DiscordRequest {
+                action: "seek",
+                songs: vec![song],
+                requested_by: by.to_string(),
+                position: None,
+                seconds: Some(chapter.start),
+            },
+        );
+        Ok(())
     }
 
     /// Handles the private queue editor's menu and buttons.
@@ -1739,6 +1861,15 @@ impl EventHandler for Handler {
             return;
         }
         match press.data.custom_id.as_str() {
+            id @ ("ft:chapter:next" | "ft:chapter:previous") => {
+                let command = if id == "ft:chapter:next" { Command::NextChapter } else { Command::PreviousChapter };
+                if let Err(message) = self.change_chapter(&command, &by) {
+                    // Only the person who pressed it sees why nothing happened.
+                    let reply = CreateInteractionResponseMessage::new().content(message).ephemeral(true);
+                    let _ = press.create_response(&ctx.http, CreateInteractionResponse::Message(reply)).await;
+                    return;
+                }
+            }
             "ft:shuffle" => {
                 let on = snapshot.is_some_and(|s| s.shuffle);
                 self.request(if on { "shuffleOff" } else { "shuffleOn" }, Vec::new(), &by);
@@ -1952,6 +2083,24 @@ impl EventHandler for Handler {
                 self.request("clear", Vec::new(), &by);
                 self.react(&ctx, &msg, '🗑').await;
             }
+            Command::NextChapter | Command::PreviousChapter | Command::Chapter(_) => {
+                match self.change_chapter(&command, &by) {
+                    Ok(()) => {
+                        let back = command == Command::PreviousChapter;
+                        self.react(&ctx, &msg, if back { '⏪' } else { '⏩' }).await;
+                    }
+                    Err(message) => self.say(&ctx, msg.channel_id, message).await,
+                }
+            }
+            Command::Chapters => {
+                let text = match discord.snapshot() {
+                    Some((snapshot, received)) if !snapshot.chapters.is_empty() => {
+                        chapter_lines(&snapshot.chapters, snapshot.position_now(received))
+                    }
+                    _ => "This song has no chapters.".into(),
+                };
+                self.say(&ctx, msg.channel_id, text).await;
+            }
             Command::Shuffle => {
                 let on = discord.snapshot().is_some_and(|(s, _)| s.shuffle);
                 self.request(if on { "shuffleOff" } else { "shuffleOn" }, Vec::new(), &by);
@@ -2118,48 +2267,6 @@ pub fn resume_on_launch(app: &AppHandle) {
 mod tests {
     use super::*;
 
-    /// Runs a real YouTube stream through the bot's audio pipeline (needs the
-    /// network): `cargo test decodes_youtube_audio -- --ignored --nocapture`.
-    #[test]
-    #[ignore]
-    fn decodes_youtube_audio() {
-        use songbird::input::{codecs, LiveInput};
-        for format in ["bestaudio[ext=m4a]", "bestaudio[ext=webm]"] {
-            let output = std::process::Command::new("binaries/yt-dlp-x86_64-pc-windows-msvc.exe")
-                .args(["-g", "-f", format, "https://www.youtube.com/watch?v=dQw4w9WgXcQ"])
-                .output()
-                .expect("yt-dlp runs");
-            let url = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            assert!(url.starts_with("https://"), "yt-dlp gave no URL: {}", String::from_utf8_lossy(&output.stderr));
-            tauri::async_runtime::block_on(async {
-                let mut request = HttpRequest::new(http_client().clone(), url.clone());
-                request.content_length = stream_length(&url);
-                let input: Input = request.into();
-                let input = input
-                    .make_playable_async(codecs::get_codec_registry(), codecs::get_probe())
-                    .await;
-                let input = match input {
-                    Ok(input) => input,
-                    Err(error) => panic!("{format}: could not open the stream: {error:?}"),
-                };
-                let Input::Live(LiveInput::Parsed(mut parsed), _) = input else {
-                    panic!("{format}: the stream was not parsed");
-                };
-                let mut frames = 0usize;
-                for _ in 0..200 {
-                    let packet = parsed.format.next_packet().expect("a packet");
-                    if packet.track_id() != parsed.track_id {
-                        continue;
-                    }
-                    let decoded = parsed.decoder.decode(&packet).expect("decodes");
-                    frames += decoded.frames();
-                }
-                eprintln!("{format}: decoded {frames} frames");
-                assert!(frames > 0);
-            });
-        }
-    }
-
     #[test]
     fn links_need_the_word_play() {
         assert_eq!(
@@ -2240,6 +2347,34 @@ mod tests {
             parse_command("play 22 taylor swift"),
             Some(Command::PlaySearch("22 taylor swift".into()))
         );
+    }
+
+    #[test]
+    fn reads_and_follows_chapter_commands() {
+        assert_eq!(parse_command("next chapter"), Some(Command::NextChapter));
+        assert_eq!(parse_command("!Previous Chapter"), Some(Command::PreviousChapter));
+        assert_eq!(parse_command("chapter 12"), Some(Command::Chapter(12)));
+        assert_eq!(parse_command("chapter #3"), Some(Command::Chapter(3)));
+        assert_eq!(parse_command("chapters"), Some(Command::Chapters));
+        assert_eq!(parse_command("chapter 3 was great"), None);
+
+        let chapters: Vec<Chapter> = (0..100)
+            .map(|n| Chapter { title: format!("{}{n}", "*long_title".repeat(8)), start: f64::from(n) * 100.0 })
+            .collect();
+        let target = |position, command| chapter_target(&chapters, position, &command);
+        assert_eq!(target(150.0, Command::NextChapter), Ok(2));
+        assert_eq!(target(150.0, Command::PreviousChapter), Ok(1));
+        assert_eq!(target(101.0, Command::PreviousChapter), Ok(0));
+        assert_eq!(target(1.0, Command::PreviousChapter), Ok(0));
+        assert_eq!(target(0.0, Command::Chapter(100)), Ok(99));
+        assert!(target(0.0, Command::Chapter(0)).is_err());
+        assert!(target(0.0, Command::Chapter(101)).is_err());
+        assert!(target(9950.0, Command::NextChapter).is_err());
+        assert!(chapter_target(&[], 0.0, &Command::NextChapter).is_err());
+
+        let list = chapter_lines(&chapters, 5050.0);
+        assert!(list.contains("\n51. `1:23:20` **"));
+        assert!(list.chars().count() < 2000, "{}", list.chars().count());
     }
 
     #[test]

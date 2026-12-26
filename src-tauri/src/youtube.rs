@@ -11,7 +11,7 @@ use tauri_plugin_shell::{
 };
 use url::Url;
 
-use crate::models::{DownloadProgress, DownloadResult, Song, StreamInfo, ToolStatus};
+use crate::models::{Chapter, DownloadProgress, DownloadResult, Song, StreamInfo, ToolStatus};
 
 // Tauri copies external binaries beside the application executable at runtime.
 // The `binaries/` prefix is only the source path used in tauri.conf.json.
@@ -208,7 +208,24 @@ pub async fn resolve_stream(
         stream_url,
         playback_mode: "direct".into(),
         song: song_from_value(&value)?,
+        chapters: chapters_from_value(&value),
     })
+}
+
+/// Looks up only a video's chapters, for songs that play without a stream
+/// lookup (downloads and YouTube's own player).
+pub async fn fetch_chapters(app: &AppHandle, video_id: &str) -> Result<Vec<Chapter>, String> {
+    validate_video_id(video_id)?;
+    let args = vec![
+        "--dump-single-json".into(),
+        "--no-playlist".into(),
+        "--no-warnings".into(),
+        "--ignore-no-formats-error".into(),
+        "--socket-timeout".into(),
+        "20".into(),
+        format!("https://www.youtube.com/watch?v={video_id}"),
+    ];
+    Ok(chapters_from_value(&run_json(app, args, None).await?))
 }
 
 pub fn supports_official_player_fallback(error: &str) -> bool {
@@ -549,6 +566,31 @@ async fn run(app: &AppHandle, args: Vec<String>) -> Result<String, String> {
     String::from_utf8(output.stdout).map_err(|error| error.to_string())
 }
 
+/// A video's chapters in order; empty unless there are at least two.
+fn chapters_from_value(value: &Value) -> Vec<Chapter> {
+    let mut chapters: Vec<Chapter> = value
+        .get("chapters")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|chapter| {
+            let start = chapter.get("start_time")?.as_f64()?;
+            let title = chapter.get("title").and_then(Value::as_str).unwrap_or_default().trim();
+            Some(Chapter { title: title.to_string(), start })
+        })
+        .collect();
+    chapters.sort_by(|a, b| a.start.total_cmp(&b.start));
+    if chapters.len() < 2 {
+        return Vec::new();
+    }
+    for (index, chapter) in chapters.iter_mut().enumerate() {
+        if chapter.title.is_empty() {
+            chapter.title = format!("Chapter {}", index + 1);
+        }
+    }
+    chapters
+}
+
 fn song_from_value(value: &Value) -> Result<Song, String> {
     let id = value
         .get("id")
@@ -629,6 +671,21 @@ mod tests {
         assert!(validate_youtube_url("https://youtu.be/dQw4w9WgXcQ").is_ok());
         assert!(validate_youtube_url("https://music.youtube.com/watch?v=dQw4w9WgXcQ").is_ok());
         assert!(validate_youtube_url("https://example.com/watch?v=dQw4w9WgXcQ").is_err());
+    }
+
+    #[test]
+    fn reads_chapters() {
+        let video = json!({"chapters": [
+            {"start_time": 224, "end_time": 434, "title": "Second"},
+            {"start_time": 0, "end_time": 224, "title": ""},
+        ]});
+        let chapters = chapters_from_value(&video);
+        assert_eq!(chapters.len(), 2);
+        assert_eq!((chapters[0].title.as_str(), chapters[0].start), ("Chapter 1", 0.0));
+        assert_eq!((chapters[1].title.as_str(), chapters[1].start), ("Second", 224.0));
+        let single = json!({"chapters": [{"start_time": 0, "title": "All"}]});
+        assert!(chapters_from_value(&single).is_empty());
+        assert!(chapters_from_value(&json!({"chapters": null})).is_empty());
     }
 
     #[test]

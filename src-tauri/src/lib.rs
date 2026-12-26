@@ -5,6 +5,7 @@ mod importer;
 mod models;
 mod recommend;
 mod relay;
+mod voice_stream;
 mod youtube;
 mod youtube_account;
 
@@ -13,7 +14,7 @@ use std::sync::Mutex;
 use base64::Engine;
 use db::Database;
 use models::{
-    DownloadResult, FeedbackUpdate, OAuthConfig, Playlist, QueueState, Song, StreamInfo,
+    Chapter, DownloadResult, FeedbackUpdate, OAuthConfig, Playlist, QueueState, Song, StreamInfo,
     Suggestion, ToolStatus, YouTubeAuthStatus,
 };
 use sha2::{Digest, Sha256};
@@ -95,6 +96,7 @@ async fn resolve_stream(
                 .remember_stream(&video_id, &stream.stream_url);
             stream.song = database.merge_library_data(stream.song)?;
             database.upsert_song(&stream.song)?;
+            database.save_chapters(&video_id, &stream.chapters)?;
             Ok(stream)
         }
         Err(error) if youtube::supports_official_player_fallback(&error) => {
@@ -110,10 +112,32 @@ async fn resolve_stream(
                 stream_url: format!("https://www.youtube.com/embed/{video_id}"),
                 playback_mode: "youtube".into(),
                 song: database.merge_library_data(fallback_song)?,
+                chapters: Vec::new(),
             })
         }
         Err(error) => Err(error),
     }
+}
+
+/// A song's chapters: remembered from when its stream was found, or looked up
+/// once for songs that play without one.
+#[tauri::command]
+async fn song_chapters(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    video_id: String,
+) -> Result<Vec<Chapter>, String> {
+    let saved = {
+        let database = state.database.lock().map_err(|error| error.to_string())?;
+        database.get_chapters(&video_id)?
+    };
+    if let Some(chapters) = saved {
+        return Ok(chapters);
+    }
+    let chapters = youtube::fetch_chapters(&app, &video_id).await?;
+    let database = state.database.lock().map_err(|error| error.to_string())?;
+    database.save_chapters(&video_id, &chapters)?;
+    Ok(chapters)
 }
 
 #[tauri::command]
@@ -765,6 +789,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             search_youtube,
             resolve_stream,
+            song_chapters,
             save_feedback,
             record_listen,
             list_tracks,

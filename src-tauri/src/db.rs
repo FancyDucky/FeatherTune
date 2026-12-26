@@ -6,7 +6,7 @@ use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
 use crate::models::{
-    FeedbackUpdate, Playlist, PreferenceProfile, QueueState, RecommendationSeed, Song,
+    Chapter, FeedbackUpdate, Playlist, PreferenceProfile, QueueState, RecommendationSeed, Song,
 };
 
 pub struct Database {
@@ -82,6 +82,11 @@ impl Database {
                     thumbnail TEXT,
                     duration REAL,
                     downloaded_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS chapters (
+                    song_id TEXT PRIMARY KEY,
+                    items TEXT NOT NULL
                 );
                 ",
             )
@@ -302,6 +307,29 @@ impl Database {
             })
             .optional()
             .map_err(|error| error.to_string())
+    }
+
+    /// Remembers a song's chapters; an empty list means it has none.
+    pub fn save_chapters(&self, song_id: &str, chapters: &[Chapter]) -> Result<(), String> {
+        let items = serde_json::to_string(chapters).map_err(|error| error.to_string())?;
+        self.connection
+            .execute(
+                "INSERT INTO chapters (song_id, items) VALUES (?1, ?2)
+                 ON CONFLICT(song_id) DO UPDATE SET items = excluded.items",
+                params![song_id, items],
+            )
+            .map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
+    /// A song's chapters, or None when they were never looked up.
+    pub fn get_chapters(&self, song_id: &str) -> Result<Option<Vec<Chapter>>, String> {
+        let items: Option<String> = self
+            .connection
+            .query_row("SELECT items FROM chapters WHERE song_id = ?1", [song_id], |row| row.get(0))
+            .optional()
+            .map_err(|error| error.to_string())?;
+        Ok(items.and_then(|items| serde_json::from_str(&items).ok()))
     }
 
     pub fn recommendation_profile(&self) -> Result<PreferenceProfile, String> {
@@ -749,6 +777,17 @@ mod tests {
             webpage_url: "https://www.youtube.com/watch?v=abc123".into(),
             ..Song::default()
         }
+    }
+
+    #[test]
+    fn chapters_are_remembered() {
+        let database = Database::open(Path::new(":memory:")).unwrap();
+        assert_eq!(database.get_chapters("abc").unwrap(), None);
+        database.save_chapters("abc", &[]).unwrap();
+        assert_eq!(database.get_chapters("abc").unwrap(), Some(Vec::new()));
+        let chapters = vec![Chapter { title: "Intro".into(), start: 1.5 }];
+        database.save_chapters("abc", &chapters).unwrap();
+        assert_eq!(database.get_chapters("abc").unwrap(), Some(chapters));
     }
 
     #[test]

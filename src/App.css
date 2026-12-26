@@ -1694,6 +1694,44 @@ input[type="range"] {
   accent-color: var(--accent);
 }
 
+.chapter-row {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin-top: -5px;
+}
+
+.chapter-row span {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 9px;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chapter-row button {
+  display: grid;
+  width: 22px;
+  height: 20px;
+  flex: none;
+  place-items: center;
+  border-radius: 6px;
+  color: #c4ccd3;
+  background: transparent;
+}
+
+.chapter-row button:hover:not(:disabled) {
+  background: var(--panel-hover);
+}
+
+.chapter-row .icon {
+  width: 12px;
+  height: 12px;
+}
+
 .player-bar > * {
   min-width: 0;
 }

@@ -145,6 +145,9 @@ export function applyQueueRequest(queue: RoomQueue, request: HostRequest): RoomQ
         playId: queue.playId + 1,
       }
     }
+    case 'seek':
+      // Rooms don't take these: only the host moves through a song.
+      return queue
     case 'stop':
       return { ...queue, playing: false, current: null }
   }

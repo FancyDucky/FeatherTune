@@ -34,6 +34,14 @@ export interface StreamInfo {
   streamUrl: string
   playbackMode: 'direct' | 'youtube'
   song: Song
+  chapters: Chapter[]
+}
+
+/** A named part of a long video, such as one song in a mix. */
+export interface Chapter {
+  title: string
+  /** Where it begins, in seconds. */
+  start: number
 }
 
 export interface Suggestion {
@@ -152,6 +160,7 @@ export interface DiscordSnapshot {
   duration: number
   upcoming: Song[]
   shuffle: boolean
+  chapters: Chapter[]
 }
 
 export interface DiscordRequest {
@@ -171,8 +180,11 @@ export interface DiscordRequest {
     | 'clear'
     | 'shuffleOn'
     | 'shuffleOff'
+    | 'seek'
   songs: Song[]
   requestedBy: string
   /** For 'move': the new place in Up next, counting from 0. */
   position?: number
+  /** For 'seek': where to go in the song, in seconds. */
+  seconds?: number
 }

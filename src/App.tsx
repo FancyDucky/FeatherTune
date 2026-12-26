@@ -6,12 +6,14 @@ import './App.css'
 import { api, errorMessage } from './api'
 import { formatTime } from './components/format'
 import { ScrollingText, SongList } from './components/SongList'
-import { DownloadIcon, SpeakerIcon, ThumbDownIcon } from './components/Icons'
+import { ChapterIcon, DownloadIcon, SpeakerIcon, ThumbDownIcon } from './components/Icons'
 import { useDragReorder } from './components/useDragReorder'
 import { ArtistView } from './features/artist/ArtistView'
 import { HomeView } from './features/home/HomeView'
 import { ImportDialog } from './features/import/ImportDialog'
+import { chapterAt, nextChapterStart, previousChapterStart } from './features/player/chapters'
 import { useAudioPlayer } from './features/player/useAudioPlayer'
+import { useChapters } from './features/player/useChapters'
 import { SoundSettings } from './features/settings/SoundSettings'
 import { DiscordSettings } from './features/discord/DiscordSettings'
 import { useDiscord } from './features/discord/useDiscord'
@@ -96,7 +98,9 @@ function App() {
     () => (listenerControls ? { ...audio, ...listenerControls } : audio),
     [audio, listenerControls],
   )
-  const discord = useDiscord(player, setNotice)
+  const chapters = useChapters(player, listener.active)
+  const chapterIndex = chapterAt(chapters, player.currentTime)
+  const discord = useDiscord(player, chapters, setNotice)
   const room = useRoomHost(player, setNotice)
   // Opening your own room ends listening to someone else's.
   const leaveListening = listener.leave
@@ -198,6 +202,14 @@ function App() {
   )
 
   const { toggle, next, previous, seek, setVolume, toggleMute } = player
+  const goToChapter = useCallback(
+    (direction: 'next' | 'previous') => {
+      const find = direction === 'next' ? nextChapterStart : previousChapterStart
+      const start = find(chapters, playerTime.current)
+      if (start !== null) seek(start)
+    },
+    [chapters, seek],
+  )
   useEffect(() => {
     const isTextEntry = (target: EventTarget | null) => {
       if (!(target instanceof HTMLElement)) return false
@@ -233,6 +245,9 @@ function App() {
           if (event.ctrlKey) {
             event.preventDefault()
             next()
+          } else if (event.shiftKey && chapters.length) {
+            event.preventDefault()
+            goToChapter('next')
           } else if (!onSlider) {
             event.preventDefault()
             seek(playerTime.current + 5)
@@ -242,6 +257,9 @@ function App() {
           if (event.ctrlKey) {
             event.preventDefault()
             previous()
+          } else if (event.shiftKey && chapters.length) {
+            event.preventDefault()
+            goToChapter('previous')
           } else if (!onSlider) {
             event.preventDefault()
             seek(Math.max(0, playerTime.current - 5))
@@ -275,7 +293,7 @@ function App() {
       window.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('keyup', onKeyUp)
     }
-  }, [next, previous, seek, setVolume, toggle, toggleMute])
+  }, [chapters, goToChapter, next, previous, seek, setVolume, toggle, toggleMute])
 
   const suggestionReasons = useMemo(
     () => new Map(suggestions.map((item) => [item.song.id, item.reason])),
@@ -1248,6 +1266,7 @@ function App() {
                         ['Space', 'Play / pause'],
                         ['Ctrl + → / ←', 'Next / previous song'],
                         ['→ / ←', 'Seek 5 seconds'],
+                        ['Shift + → / ←', 'Next / previous chapter'],
                         ['Ctrl + ↑ / ↓', 'Volume up / down'],
                         ['M', 'Mute / unmute'],
                         ['Ctrl + F  or  /', 'Search'],
@@ -1941,6 +1960,28 @@ function App() {
             />
             <span>{formatTime(player.duration)}</span>
           </div>
+          {chapters.length > 0 && (
+            <div className="chapter-row">
+              <button
+                onClick={() => goToChapter('previous')}
+                aria-label="Previous chapter"
+                title="Previous chapter (Shift+←)"
+              >
+                <ChapterIcon back />
+              </button>
+              <span title={chapters[chapterIndex].title}>
+                {chapterIndex + 1}/{chapters.length} · {chapters[chapterIndex].title}
+              </span>
+              <button
+                onClick={() => goToChapter('next')}
+                disabled={chapterIndex === chapters.length - 1}
+                aria-label="Next chapter"
+                title="Next chapter (Shift+→)"
+              >
+                <ChapterIcon />
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="feedback-controls">

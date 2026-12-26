@@ -17,6 +17,7 @@ stores your queue and taste profile in a local SQLite database.
 - Volume leveling, so loud and quiet songs play at a similar volume
 - Crossfade (up to 12 seconds) or gapless song changes
 - A 10-band equaliser with presets
+- Chapter buttons for long mixes and videos with chapters, in the app and in Discord
 - Keyboard shortcuts, hardware media keys, and the Windows media overlay
 - Persistent queue, favorites, ratings, genres, and listening history
 - Infinite suggestions with All and genre tabs plus a short reason for each result
@@ -95,6 +96,7 @@ Discord bot, so it doesn't clash with an installed copy.
 | Space | Play / pause |
 | Ctrl + → / ← | Next / previous song |
 | → / ← | Seek 5 seconds |
+| Shift + → / ← | Next / previous chapter (in videos with chapters) |
 | Ctrl + ↑ / ↓ | Volume up / down |
 | M | Mute / unmute |
 | Alt + ↑ / ↓ | Move a song in the queue or a playlist |

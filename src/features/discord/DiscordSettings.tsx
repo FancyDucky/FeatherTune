@@ -262,6 +262,7 @@ export function DiscordSettings({ discord }: { discord: DiscordController }) {
               <li><code>play &lt;YouTube link&gt;</code> adds a song (playlist links add up to 100)</li>
               <li><code>play &lt;song name&gt;</code> searches YouTube</li>
               <li><code>skip</code> · <code>back</code> · <code>pause</code> · <code>resume</code> · <code>stop</code></li>
+              <li><code>next chapter</code> · <code>previous chapter</code> · <code>chapter 3</code> · <code>chapters</code> move around in long mixes</li>
               <li><code>np</code> shows what's playing, <code>queue</code> what's next</li>
               <li><code>leave</code> disconnects the bot · <code>!help</code> lists these in Discord</li>
             </ul>

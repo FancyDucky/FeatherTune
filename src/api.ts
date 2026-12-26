@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import type {
   ArtistOverview,
+  Chapter,
   FeedbackUpdate,
   ImportPreview,
   ImportResult,
@@ -24,6 +25,8 @@ export const api = {
     invoke<Song[]>('search_youtube', { query, page }),
   resolveStream: (song: Song) =>
     invoke<StreamInfo>('resolve_stream', { videoId: song.id, song }),
+  songChapters: (videoId: string) =>
+    invoke<Chapter[]>('song_chapters', { videoId }),
   saveFeedback: (update: FeedbackUpdate) =>
     invoke<Song>('save_feedback', { update }),
   recordListen: (song: Song, completed: boolean, skipped: boolean) =>

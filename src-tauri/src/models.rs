@@ -46,6 +46,16 @@ pub struct StreamInfo {
     pub stream_url: String,
     pub playback_mode: String,
     pub song: Song,
+    pub chapters: Vec<Chapter>,
+}
+
+/// A named part of a long video, such as one song in a mix.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Chapter {
+    pub title: String,
+    /// Where it begins, in seconds.
+    pub start: f64,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

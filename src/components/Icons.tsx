@@ -43,6 +43,18 @@ export function ThumbDownIcon({ filled = false }: { filled?: boolean }) {
   )
 }
 
+/** Two arrowheads, for moving a chapter forwards or back. */
+export function ChapterIcon({ back = false }: { back?: boolean }) {
+  return (
+    <svg {...base}>
+      <path
+        d={back ? 'M12 6v12l-8-6zM20 6v12l-8-6z' : 'M4 6v12l8-6zM12 6v12l8-6z'}
+        fill="currentColor"
+      />
+    </svg>
+  )
+}
+
 /** An arrow pointing down onto a line. */
 export function DownloadIcon() {
   return (

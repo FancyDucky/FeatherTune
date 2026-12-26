@@ -76,6 +76,11 @@ export function applyRemoteRequest(
       else current.requestSongs(songs)
       break
     }
+    case 'seek':
+      // Only if that song is still the one playing.
+      if (request.seconds !== undefined && current.current?.id === songs[0]?.id)
+        current.seek(request.seconds)
+      break
     case 'skip':
       current.next()
       break

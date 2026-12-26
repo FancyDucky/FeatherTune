@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { listen } from '@tauri-apps/api/event'
 import { api, errorMessage } from '../../api'
-import type { DiscordRequest, DiscordSnapshot, DiscordStatus } from '../../types'
+import type { Chapter, DiscordRequest, DiscordSnapshot, DiscordStatus } from '../../types'
 import type { useAudioPlayer } from '../player/useAudioPlayer'
 import { applyRemoteRequest } from '../remote/applyRequest'
 
@@ -17,7 +17,11 @@ const SEEK_THRESHOLD = 2.5
  * playing while the bot is in a voice channel, mutes this PC if asked, and
  * carries out requests posted in Discord chat.
  */
-export function useDiscord(player: Player, onNotice: (message: string) => void) {
+export function useDiscord(
+  player: Player,
+  chapters: Chapter[],
+  onNotice: (message: string) => void,
+) {
   const [status, setStatus] = useState<DiscordStatus | null>(null)
   const [muteLocal, setMuteLocalState] = useState(true)
   const [volume, setVolumeState] = useState(0.5)
@@ -25,6 +29,8 @@ export function useDiscord(player: Player, onNotice: (message: string) => void) 
   const volumeSave = useRef<number | null>(null)
   const playerRef = useRef(player)
   playerRef.current = player
+  const chaptersRef = useRef(chapters)
+  chaptersRef.current = chapters
   const noticeRef = useRef(onNotice)
   noticeRef.current = onNotice
   const lastSent = useRef<{ position: number; at: number; playing: boolean } | null>(null)
@@ -82,6 +88,7 @@ export function useDiscord(player: Player, onNotice: (message: string) => void) 
       duration: current.duration,
       upcoming: current.queue.slice(index + 1, index + 11),
       shuffle: current.shuffle,
+      chapters: chaptersRef.current,
     }
     lastSent.current = {
       position: snapshot.position,
@@ -91,7 +98,7 @@ export function useDiscord(player: Player, onNotice: (message: string) => void) 
     void api.discordSync(snapshot).catch(() => undefined)
   }, [])
 
-  // The song, play/pause state, shuffle, or upcoming list changed.
+  // The song, its chapters, play/pause state, shuffle, or upcoming list changed.
   const shuffle = player.shuffle
   const upcomingKey = player.queue
     .slice(player.currentIndex + 1, player.currentIndex + 11)
@@ -99,7 +106,7 @@ export function useDiscord(player: Player, onNotice: (message: string) => void) 
     .join(',')
   useEffect(() => {
     send()
-  }, [send, songId, playing, inVoice, upcomingKey, shuffle])
+  }, [send, songId, playing, inVoice, upcomingKey, shuffle, chapters])
 
   // Seeks: the position jumped away from where it should be by now.
   useEffect(() => {
